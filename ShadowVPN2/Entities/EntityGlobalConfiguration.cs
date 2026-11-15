@@ -16,5 +16,7 @@ public class EntityGlobalConfiguration : IEntityId {
     public List<TransportSettings> Transports { get; set; } = new();
     public AwgGlobalSettings AwgSettings { get; set; } = AwgGlobalSettings.CreateForCluster();
     public AcmeSettings AcmeSettings { get; set; } = new();
+    public PublicSiteSettings PublicSite { get; set; } = new();
+    public string PanelPath { get; set; } = "/panel";
     public string Id { get; init; } = ConfigurationDocumentId;
 }

@@ -2,6 +2,7 @@ using ShadowVPN2.Contracts.Auth;
 using ShadowVPN2.Contracts.Certificates;
 using ShadowVPN2.Contracts.Cluster;
 using ShadowVPN2.Contracts.Protocols;
+using ShadowVPN2.Contracts.Settings;
 
 namespace ShadowVPN2.Contracts.Application;
 
@@ -26,4 +27,8 @@ public interface IAdminSettingsService {
     Task<ProtocolsSettingsResponse> GetProtocolsAsync(CancellationToken cancellationToken = default);
     Task SaveProtocolsAsync(UpdateProtocolsSettingsRequest request, CancellationToken cancellationToken = default);
     Task RegenerateProtocolCertificateAsync(Guid protocolId, CancellationToken cancellationToken = default);
+    Task<PublicSiteSettingsResponse> GetPublicSiteSettingsAsync(CancellationToken cancellationToken = default);
+
+    Task SavePublicSiteSettingsAsync(UpdatePublicSiteSettingsRequest request,
+        CancellationToken cancellationToken = default);
 }

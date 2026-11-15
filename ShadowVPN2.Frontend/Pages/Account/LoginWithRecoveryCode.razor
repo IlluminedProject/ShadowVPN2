@@ -9,7 +9,7 @@
 <p class="text-center mb-4 small">Enter one of your recovery codes to finish signing in.</p>
 
 
-<form method="post" action="/api/auth/recovery-code">
+<form method="post" action="api/auth/recovery-code">
     <AntiforgeryToken/>
     <input type="hidden" name="ReturnUrl" value="@ReturnUrl"/>
     @if (ErrorCode == "invalid")

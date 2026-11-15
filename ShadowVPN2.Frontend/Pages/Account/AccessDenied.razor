@@ -1,6 +1,7 @@
 @page "/Account/AccessDenied"
 @layout AccountLayout
 @attribute [AllowAnonymous]
+@inject NavigationManager Navigation
 
 <PageTitle>Access denied</PageTitle>
 
@@ -8,6 +9,6 @@
     <h1 class="text-danger mb-4">Access denied</h1>
     <div class="alert alert-danger" role="alert">You do not have access to this resource.</div>
     <div class="actions justify-content-center">
-        <a href="/" class="btn btn-outline-secondary">Back to home</a>
+        <a href="@Navigation.BaseUri" class="btn btn-outline-secondary">Back to home</a>
     </div>
 </div>

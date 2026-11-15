@@ -9,7 +9,7 @@
 <p class="text-center mb-4">Enter your authenticator code below.</p>
 
 
-<form method="post" action="/api/auth/2fa">
+<form method="post" action="api/auth/2fa">
     <AntiforgeryToken/>
     <input type="hidden" name="ReturnUrl" value="@ReturnUrl"/>
     <input type="hidden" name="RememberMe" value="@RememberMe"/>
@@ -38,7 +38,7 @@
 </form>
 
 <p class="text-center mt-4 mb-0">
-    <a href="/Account/LoginWithRecoveryCode?returnUrl=@Uri.EscapeDataString(ReturnUrl ?? "/")">
+    <a href="Account/LoginWithRecoveryCode?returnUrl=@Uri.EscapeDataString(ReturnUrl ?? "/")">
         Use a recovery code
     </a>
 </p>

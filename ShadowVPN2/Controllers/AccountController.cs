@@ -77,7 +77,8 @@ public sealed class AccountController(
         await userManager.SetTwoFactorEnabledAsync(user, false);
         await userManager.ResetAuthenticatorKeyAsync(user);
         await signInManager.RefreshSignInAsync(user);
-        return Results.Redirect("/Account/Manage/EnableAuthenticator?message=Authenticator+key+reset.");
+        return Results.Redirect(string.Concat(Request.PathBase,
+            "/Account/Manage/EnableAuthenticator?message=Authenticator+key+reset."));
     }
 
     [HttpGet("2fa/setup")]
@@ -110,7 +111,8 @@ public sealed class AccountController(
     [ValidateAntiForgeryToken]
     public async Task<IResult> ForgetTwoFactorBrowser() {
         await signInManager.ForgetTwoFactorClientAsync();
-        return Results.Redirect("/Account/Manage/TwoFactorAuthentication?message=Browser+forgotten.");
+        return Results.Redirect(string.Concat(Request.PathBase,
+            "/Account/Manage/TwoFactorAuthentication?message=Browser+forgotten."));
     }
 
     [HttpGet("passkeys")]
@@ -129,7 +131,7 @@ public sealed class AccountController(
         passkey.Name = request.Name;
         var result = await userManager.AddOrUpdatePasskeyAsync(user, passkey);
         return result.Succeeded
-            ? Results.Redirect("/Account/Manage/Passkeys?message=Passkey+updated.")
+            ? Results.Redirect(string.Concat(Request.PathBase, "/Account/Manage/Passkeys?message=Passkey+updated."))
             : Results.BadRequest(result.Errors);
     }
 
@@ -138,7 +140,7 @@ public sealed class AccountController(
     public async Task<IResult> DeletePasskey([FromForm] PasskeyDeleteRequest request) {
         var result = await userManager.RemovePasskeyAsync(await RequiredUser(), Base64Url.DecodeFromChars(request.Id));
         return result.Succeeded
-            ? Results.Redirect("/Account/Manage/Passkeys?message=Passkey+deleted.")
+            ? Results.Redirect(string.Concat(Request.PathBase, "/Account/Manage/Passkeys?message=Passkey+deleted."))
             : Results.BadRequest(result.Errors);
     }
 
@@ -164,7 +166,7 @@ public sealed class AccountController(
         var result = await userManager.DeleteAsync(user);
         if (!result.Succeeded) return Results.BadRequest(result.Errors);
         await signInManager.SignOutAsync();
-        return Results.LocalRedirect("/");
+        return Results.LocalRedirect(string.Concat(Request.PathBase, "/"));
     }
 
     private async Task<ApplicationUser> RequiredUser() {
@@ -175,6 +177,7 @@ public sealed class AccountController(
         if (!result.Succeeded) return Results.BadRequest(result.Errors);
         await signInManager.RefreshSignInAsync(user);
         logger.LogInformation("{Message}", message);
-        return Results.Redirect($"/Account/Manage?message={Uri.EscapeDataString(message)}");
+        return Results.Redirect(string.Concat(Request.PathBase, "/Account/Manage?message=",
+            Uri.EscapeDataString(message)));
     }
 }

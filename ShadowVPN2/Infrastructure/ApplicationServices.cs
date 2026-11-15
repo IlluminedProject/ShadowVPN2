@@ -27,11 +27,11 @@ public static class ApplicationServices {
         builder.Services.AddRazorComponents()
             .AddInteractiveServerComponents(options =>
                 options.DetailedErrors = builder.Environment.IsDevelopment());
-
         builder.Services.AddOptions<SingBoxOptions>().BindConfiguration("SingBox");
         builder.Services.AddOptions<FreeTurnOptions>().BindConfiguration("FreeTurn");
         builder.Services.AddOptions<LocalConfiguration>();
         builder.Services.AddOptions<UpdaterOptions>().BindConfiguration("Updater");
+        builder.Services.AddPublicSite();
         builder.Services.AddResiliencePipeline("cluster-update", pipeline => pipeline
             .AddRetry(new RetryStrategyOptions
                 { MaxRetryAttempts = 5, Delay = TimeSpan.FromSeconds(5), BackoffType = DelayBackoffType.Linear })

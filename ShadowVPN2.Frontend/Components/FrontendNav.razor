@@ -1,21 +1,30 @@
+@inject NavigationManager Navigation
+
 <header class="frontend-nav">
-    <a class="text-body text-decoration-none" href="/"><strong>ShadowVPN2</strong></a>
+    <a class="text-body text-decoration-none" href="@Navigation.BaseUri"><strong>ShadowVPN2</strong></a>
     <nav class="actions" aria-label="Main navigation">
         <AuthorizeView>
             <Authorized>
-                <NavLink class="btn btn-outline-secondary" href="/" Match="NavLinkMatch.All">Devices</NavLink>
+                <NavLink class="btn btn-outline-secondary" href="@(Navigation.BaseUri + "devices")">Devices</NavLink>
                 <AuthorizeView Policy="Nodes.View" Context="nodesContext">
-                    <NavLink class="btn btn-outline-secondary" href="/nodes">Nodes</NavLink>
+                    <NavLink class="btn btn-outline-secondary" href="@(Navigation.BaseUri + "nodes")">Nodes</NavLink>
                 </AuthorizeView>
                 <AuthorizeView Policy="Settings.View" Context="settingsContext">
-                    <NavLink class="btn btn-outline-secondary" href="/admin/protocols">Protocols</NavLink>
-                    <NavLink class="btn btn-outline-secondary" href="/admin/transports">Transports</NavLink>
-                    <NavLink class="btn btn-outline-secondary" href="/admin/settings">Settings</NavLink>
+                    <NavLink class="btn btn-outline-secondary" href="@(Navigation.BaseUri + "admin/protocols")">
+                        Protocols
+                    </NavLink>
+                    <NavLink class="btn btn-outline-secondary" href="@(Navigation.BaseUri + "admin/transports")">
+                        Transports
+                    </NavLink>
+                    <NavLink class="btn btn-outline-secondary" href="@(Navigation.BaseUri + "admin/settings")">
+                        Settings
+                    </NavLink>
                 </AuthorizeView>
-                <NavLink class="btn btn-outline-secondary" href="/Account/Manage">Account</NavLink>
+                <NavLink class="btn btn-outline-secondary" href="@(Navigation.BaseUri + "Account/Manage")">Account
+                </NavLink>
             </Authorized>
             <NotAuthorized>
-                <a class="btn btn-outline-secondary" href="/Account/Login">Sign in</a>
+                <a class="btn btn-outline-secondary" href="@(Navigation.BaseUri + "Account/Login")">Sign in</a>
             </NotAuthorized>
         </AuthorizeView>
     </nav>

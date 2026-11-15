@@ -1,3 +1,5 @@
+@inject NavigationManager NavigationManager
+
 <!DOCTYPE html>
 <html lang="en" data-bs-theme="dark">
 
@@ -5,7 +7,7 @@
     <meta charset="utf-8"/>
     <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
     <meta name="color-scheme" content="dark"/>
-    <base href="/"/>
+    <base href="@BaseHref"/>
     <ResourcePreloader/>
     <link rel="stylesheet" href="@Assets["_content/ui/lib/bootstrap/dist/css/bootstrap.min.css"]"/>
     <link rel="stylesheet" href="@Assets["_content/ui/lib/bootstrap-icons/bootstrap-icons.min.css"]"/>
@@ -34,3 +36,12 @@
 </body>
 
 </html>
+
+@code {
+    [CascadingParameter] private HttpContext? HttpContext { get; set; }
+
+    private string BaseHref => HttpContext?.Request.PathBase.HasValue == true
+            ? $"{HttpContext.Request.PathBase.Value!.TrimEnd('/')}/"
+            : NavigationManager.BaseUri;
+
+}

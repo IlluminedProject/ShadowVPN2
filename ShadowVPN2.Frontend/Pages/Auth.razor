@@ -1,6 +1,7 @@
 ﻿@page "/auth"
 
 @attribute [Authorize]
+@inject NavigationManager Navigation
 
 <PageTitle>Authentication - ShadowVPN2</PageTitle>
 
@@ -8,4 +9,4 @@
 <AuthorizeView>
     <p>Signed in as <strong class="text-break">@context.User.Identity?.Name</strong>.</p>
 </AuthorizeView>
-<div class="actions"><a class="btn btn-outline-secondary" href="/">Back to dashboard</a></div>
+<div class="actions"><a class="btn btn-outline-secondary" href="@Navigation.BaseUri">Back to dashboard</a></div>

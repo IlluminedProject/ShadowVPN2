@@ -4,7 +4,9 @@
 
     protected override void OnInitialized()
     {
-        NavigationManager.NavigateTo($"/Account/Login?returnUrl={Uri.EscapeDataString(NavigationManager.Uri)}", true);
+        var uri = new Uri(NavigationManager.Uri);
+        var returnUrl = Uri.EscapeDataString(uri.PathAndQuery);
+        NavigationManager.NavigateTo($"{NavigationManager.BaseUri}Account/Login?returnUrl={returnUrl}", true);
     }
 
 }

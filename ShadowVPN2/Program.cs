@@ -26,9 +26,9 @@ try {
     await using var app = builder.Build();
 
     await app.Services.GetRequiredService<ApplicationBootstrapper>().InitializeAsync();
-
+    app.UseMiddleware<PanelPathMiddleware>();
     app.UseMiddleware<NaiveProxyMiddleware>();
-
+    app.UseRouting();
     app.UseSerilogRequestLogging();
 
     // Configure the HTTP request pipeline.
@@ -48,7 +48,7 @@ try {
 
     app.UseAntiforgery();
     app.UseMiddleware<SubscriptionResponseMiddleware>();
-
+    app.UseMiddleware<PublicSiteMiddleware>();
     app.UseStaticFiles();
     app.MapStaticAssets();
     app.MapControllers();

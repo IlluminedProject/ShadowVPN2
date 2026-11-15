@@ -24,7 +24,7 @@ else
 {
     @if (_localLoginEnabled)
     {
-        <form method="post" action="/api/auth/login">
+        <form method="post" action="@(Navigation.BaseUri + "api/auth/login")">
             <AntiforgeryToken/>
             <input type="hidden" name="ReturnUrl" value="@ReturnUrl"/>
             @if (Error is not null)
@@ -67,7 +67,7 @@ else
             <div class="d-flex flex-column gap-2">
                 @if (_localLoginEnabled)
                 {
-                    <form method="post" action="/api/auth/passkey/sign-in">
+                    <form method="post" action="@(Navigation.BaseUri + "api/auth/passkey/sign-in")">
                         <AntiforgeryToken/>
                         <input type="hidden" name="ReturnUrl" value="@ReturnUrl"/>
                         <input type="hidden" name="Email" value="@_model.Email"/>
@@ -81,12 +81,12 @@ else
                     @if (provider.UseDeviceFlow)
                     {
                         <a class="btn btn-primary w-100"
-                           href="/api/auth/device/start-page?returnUrl=@Uri.EscapeDataString(ReturnUrl ?? "/")">Continue
+                           href="@(Navigation.BaseUri + "api/auth/device/start-page?returnUrl=" + Uri.EscapeDataString(ReturnUrl ?? "/"))">Continue
                             with @provider.DisplayName</a>
                     }
                     else
                     {
-                        <form method="post" action="/api/auth/external/start">
+                        <form method="post" action="@(Navigation.BaseUri + "api/auth/external/start")">
                             <AntiforgeryToken/>
                             <input type="hidden" name="provider" value="@provider.Name"/>
                             <input type="hidden" name="returnUrl" value="@ReturnUrl"/>

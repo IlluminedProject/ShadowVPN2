@@ -2,12 +2,14 @@ using Microsoft.Extensions.Options;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Extensions;
 using ShadowVPN2.Contracts.Networking;
+using ShadowVPN2.Contracts.Settings;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Certificates;
 using ShadowVPN2.Data.Cluster;
 using ShadowVPN2.Data.Protocols;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Auth;
+using ShadowVPN2.Infrastructure;
 using ShadowVPN2.Infrastructure.Authentication;
 using ShadowVPN2.Infrastructure.Configurations;
 using Contract = ShadowVPN2.Contracts.Protocols;
@@ -23,6 +25,7 @@ public sealed class AdminSettingsService(
     ClusterSettingsService clusterSettingsService,
     ProtocolSettingsService protocolSettingsService,
     GlobalConfigurationService globalConfigurationService,
+    PublicSiteService publicSiteService,
     IOptions<LocalConfiguration> localConfiguration,
     FrontendUserContext userContext) : IAdminSettingsService {
     public async Task<AuthSettingsResponse> GetAuthSettingsAsync(CancellationToken cancellationToken = default) {
@@ -173,6 +176,27 @@ public sealed class AdminSettingsService(
         CancellationToken cancellationToken = default) {
         await RequireManageAsync(cancellationToken);
         await protocolSettingsService.RegenerateCertificateAsync(protocolId, cancellationToken);
+    }
+
+    public async Task<PublicSiteSettingsResponse> GetPublicSiteSettingsAsync(
+        CancellationToken cancellationToken = default) {
+        await RequireViewAsync(cancellationToken);
+        var configuration = await globalConfigurationService.GetAsync(cancellationToken);
+        return new PublicSiteSettingsResponse {
+            Enabled = configuration.PublicSite.Enabled,
+            SourceUrl = configuration.PublicSite.SourceUrl,
+            PanelPath = configuration.PanelPath
+        };
+    }
+
+    public async Task SavePublicSiteSettingsAsync(UpdatePublicSiteSettingsRequest request,
+        CancellationToken cancellationToken = default) {
+        await RequireManageAsync(cancellationToken);
+        await publicSiteService.SaveAsync(new PublicSiteSettings {
+            Enabled = request.Enabled,
+            SourceUrl = request.SourceUrl,
+            PanelPath = request.PanelPath
+        }, cancellationToken);
     }
 
     private Task RequireViewAsync(CancellationToken cancellationToken) {

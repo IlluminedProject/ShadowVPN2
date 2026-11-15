@@ -29,7 +29,7 @@ public sealed class DeviceAuthorizationController(DeviceAuthorizationService dev
             ["transactionId"] = result.Response.TransactionId,
             ["returnUrl"] = Url.IsLocalUrl(returnUrl) ? returnUrl : "/"
         });
-        return TypedResults.Redirect($"/Account/DeviceLogin{location}");
+        return TypedResults.Redirect(WithPathBase($"/Account/DeviceLogin{location}"));
     }
 
     [HttpPost("poll/{transactionId}")]
@@ -66,10 +66,14 @@ public sealed class DeviceAuthorizationController(DeviceAuthorizationService dev
         var result = await deviceService.CompleteAsync(transactionId, secret, cancellationToken);
         if (result.Status == "completed") {
             Response.Cookies.Delete(DeviceAuthorizationService.CorrelationCookie);
-            return TypedResults.LocalRedirect(Url.IsLocalUrl(returnUrl) ? returnUrl! : "/");
+            return TypedResults.LocalRedirect(WithPathBase(Url.IsLocalUrl(returnUrl) ? returnUrl! : "/"));
         }
 
         return TypedResults.BadRequest(result.Error ?? $"Device authorization status: {result.Status}");
+    }
+
+    private string WithPathBase(string path) {
+        return string.Concat(Request.PathBase, path);
     }
 
     private void SetCorrelationCookie(string secret) {

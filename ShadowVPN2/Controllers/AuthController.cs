@@ -32,12 +32,13 @@ public class AuthController(
     [AllowAnonymous]
     [ValidateAntiForgeryToken]
     public async Task<IResult> Login([FromForm] LoginRequest request) {
+        var returnUrl = SafeReturnUrl(request.ReturnUrl);
         if (!Uri.TryCreate(request.ReturnUrl ?? "/", UriKind.Relative, out _)) {
             request = new LoginRequest {
                 Email = request.Email,
                 Password = request.Password,
                 RememberMe = request.RememberMe,
-                ReturnUrl = "/"
+                ReturnUrl = returnUrl
             };
         }
 
@@ -46,19 +47,19 @@ public class AuthController(
 
         if (result.Succeeded) {
             logger.LogInformation("User logged in");
-            return Results.LocalRedirect(SafeReturnUrl(request.ReturnUrl));
+            return Results.LocalRedirect(WithPathBase(returnUrl));
         }
 
         if (result.RequiresTwoFactor) {
-            return Results.Redirect(
-                $"/Account/LoginWith2fa?returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}&rememberMe={request.RememberMe}");
+            return Results.Redirect(WithPathBase(
+                $"/Account/LoginWith2fa?returnUrl={Uri.EscapeDataString(returnUrl)}&rememberMe={request.RememberMe}"));
         }
 
         if (result.IsLockedOut)
-            return Results.Redirect("/Account/Lockout");
+            return Results.Redirect(WithPathBase("/Account/Lockout"));
 
-        return Results.Redirect(
-            $"/Account/Login?error=invalid&returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}");
+        return Results.Redirect(WithPathBase(
+            $"/Account/Login?error=invalid&returnUrl={Uri.EscapeDataString(returnUrl)}"));
     }
 
     [HttpPost("2fa")]
@@ -67,7 +68,7 @@ public class AuthController(
     public async Task<IResult> TwoFactor([FromForm] TwoFactorLoginRequest request) {
         var user = await signInManager.GetTwoFactorAuthenticationUserAsync();
         if (user is null)
-            return Results.Redirect("/Account/Login?error=expired");
+            return Results.Redirect(WithPathBase("/Account/Login?error=expired"));
 
         var code = request.TwoFactorCode.Replace(" ", string.Empty).Replace("-", string.Empty);
         var result = await signInManager.TwoFactorAuthenticatorSignInAsync(
@@ -76,14 +77,14 @@ public class AuthController(
 
         if (result.Succeeded) {
             logger.LogInformation("User with ID '{UserId}' logged in with 2fa", userId);
-            return Results.LocalRedirect(SafeReturnUrl(request.ReturnUrl));
+            return Results.LocalRedirect(WithPathBase(SafeReturnUrl(request.ReturnUrl)));
         }
 
         if (result.IsLockedOut)
-            return Results.Redirect("/Account/Lockout");
+            return Results.Redirect(WithPathBase("/Account/Lockout"));
 
-        return Results.Redirect(
-            $"/Account/LoginWith2fa?error=invalid&returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}&rememberMe={request.RememberMe}");
+        return Results.Redirect(WithPathBase(
+            $"/Account/LoginWith2fa?error=invalid&returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}&rememberMe={request.RememberMe}"));
     }
 
     [HttpPost("recovery-code")]
@@ -92,7 +93,7 @@ public class AuthController(
     public async Task<IResult> RecoveryCode([FromForm] RecoveryCodeLoginRequest request) {
         var user = await signInManager.GetTwoFactorAuthenticationUserAsync();
         if (user is null)
-            return Results.Redirect("/Account/Login?error=expired");
+            return Results.Redirect(WithPathBase("/Account/Login?error=expired"));
 
         var result = await signInManager.TwoFactorRecoveryCodeSignInAsync(
             request.RecoveryCode.Replace(" ", string.Empty));
@@ -100,14 +101,14 @@ public class AuthController(
 
         if (result.Succeeded) {
             logger.LogInformation("User with ID '{UserId}' logged in with a recovery code", userId);
-            return Results.LocalRedirect(SafeReturnUrl(request.ReturnUrl));
+            return Results.LocalRedirect(WithPathBase(SafeReturnUrl(request.ReturnUrl)));
         }
 
         if (result.IsLockedOut)
-            return Results.Redirect("/Account/Lockout");
+            return Results.Redirect(WithPathBase("/Account/Lockout"));
 
-        return Results.Redirect(
-            $"/Account/LoginWithRecoveryCode?error=invalid&returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}");
+        return Results.Redirect(WithPathBase(
+            $"/Account/LoginWithRecoveryCode?error=invalid&returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}"));
     }
 
     [HttpPost("logout")]
@@ -115,7 +116,7 @@ public class AuthController(
     [ValidateAntiForgeryToken]
     public async Task<IResult> Logout([FromForm] string? returnUrl) {
         await signInManager.SignOutAsync();
-        return Results.LocalRedirect(SafeReturnUrl(returnUrl));
+        return Results.LocalRedirect(WithPathBase(SafeReturnUrl(returnUrl)));
     }
 
     [HttpPost("external/start")]
@@ -133,7 +134,7 @@ public class AuthController(
     public async Task<IResult> ExternalCallback([FromQuery] string? returnUrl) {
         var info = await signInManager.GetExternalLoginInfoAsync();
         if (info is null)
-            return Results.Redirect("/Account/Login?error=external");
+            return Results.Redirect(WithPathBase("/Account/Login?error=external"));
 
         var safeReturnUrl = SafeReturnUrl(returnUrl);
         var result = await signInManager.ExternalLoginSignInAsync(info.LoginProvider, info.ProviderKey, false, true);
@@ -147,18 +148,18 @@ public class AuthController(
                 existingUser.DisplayName = displayName.Trim();
                 var updateResult = await userManager.UpdateAsync(existingUser);
                 if (!updateResult.Succeeded)
-                    return Results.Redirect("/Account/Login?error=external");
+                    return Results.Redirect(WithPathBase("/Account/Login?error=external"));
             }
 
             return Results.LocalRedirect(safeReturnUrl);
         }
 
         if (result.IsLockedOut)
-            return Results.Redirect("/Account/Lockout");
+            return Results.Redirect(WithPathBase("/Account/Lockout"));
 
         var email = info.Principal.FindFirstValue(ClaimTypes.Email);
         if (string.IsNullOrWhiteSpace(email))
-            return Results.Redirect("/Account/Login?error=external-email");
+            return Results.Redirect(WithPathBase("/Account/Login?error=external-email"));
 
         var user = await userManager.FindByEmailAsync(email);
         if (user is not null) {
@@ -166,13 +167,13 @@ public class AuthController(
                 user.DisplayName = displayName.Trim();
                 var updateResult = await userManager.UpdateAsync(user);
                 if (!updateResult.Succeeded)
-                    return Results.Redirect("/Account/Login?error=external");
+                    return Results.Redirect(WithPathBase("/Account/Login?error=external"));
             }
 
             var loginResult = await userManager.AddLoginAsync(user,
                 new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
             if (!loginResult.Succeeded)
-                return Results.Redirect("/Account/Login?error=external");
+                return Results.Redirect(WithPathBase("/Account/Login?error=external"));
             await signInManager.SignInAsync(user, false, info.LoginProvider);
             return Results.LocalRedirect(safeReturnUrl);
         }
@@ -180,7 +181,7 @@ public class AuthController(
         var configuration = await settingsService.GetConfigurationAsync();
         var isFirstAdmin = (await userManager.GetUsersInRoleAsync(AppRoles.Administrator)).Count == 0;
         if (!isFirstAdmin && !configuration.SelfRegistrationEnabled)
-            return Results.Redirect("/Account/Login?error=registration-disabled");
+            return Results.Redirect(WithPathBase("/Account/Login?error=registration-disabled"));
 
         var userNumber = (int)await documentStore.Maintenance.SendAsync(
             new NextIdentityForOperation("UserNumbers"));
@@ -190,14 +191,14 @@ public class AuthController(
         };
         var createResult = await userManager.CreateAsync(user);
         if (!createResult.Succeeded)
-            return Results.Redirect("/Account/Login?error=external");
+            return Results.Redirect(WithPathBase("/Account/Login?error=external"));
         await userManager.AddToRoleAsync(user, isFirstAdmin ? AppRoles.Administrator : AppRoles.User);
         var addLoginResult = await userManager.AddLoginAsync(user,
             new UserLoginInfo(info.LoginProvider, info.ProviderKey, info.ProviderDisplayName));
         if (!addLoginResult.Succeeded)
-            return Results.Redirect("/Account/Login?error=external");
+            return Results.Redirect(WithPathBase("/Account/Login?error=external"));
         await signInManager.SignInAsync(user, false, info.LoginProvider);
-        return Results.LocalRedirect(safeReturnUrl);
+        return Results.LocalRedirect(WithPathBase(safeReturnUrl));
     }
 
     [HttpPost("passkey/request-options")]
@@ -228,11 +229,11 @@ public class AuthController(
     public async Task<IResult> PasskeySignIn([FromForm] PasskeyRequest request) {
         var result = await signInManager.PasskeySignInAsync(request.CredentialJson);
         if (result.Succeeded)
-            return Results.LocalRedirect(SafeReturnUrl(request.ReturnUrl));
+            return Results.LocalRedirect(WithPathBase(SafeReturnUrl(request.ReturnUrl)));
         if (result.IsLockedOut)
-            return Results.Redirect("/Account/Lockout");
-        return Results.Redirect(
-            $"/Account/Login?error=invalid&returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}");
+            return Results.Redirect(WithPathBase("/Account/Lockout"));
+        return Results.Redirect(WithPathBase(
+            $"/Account/Login?error=invalid&returnUrl={Uri.EscapeDataString(SafeReturnUrl(request.ReturnUrl))}"));
     }
 
     [Authorize]
@@ -253,10 +254,18 @@ public class AuthController(
         return await setupService.TestOidcConnectionAsync(authority);
     }
 
+    private string WithPathBase(string path) {
+        var pathBase = Request.PathBase.Value;
+        return !string.IsNullOrEmpty(pathBase) && path.StartsWith(pathBase + "/", StringComparison.Ordinal)
+            ? path
+            : string.Concat(pathBase, path);
+    }
+
     private static string SafeReturnUrl(string? returnUrl) {
-        return !string.IsNullOrWhiteSpace(returnUrl) && Uri.TryCreate(returnUrl, UriKind.Relative, out _) &&
-               returnUrl.StartsWith('/') && !returnUrl.StartsWith("//", StringComparison.Ordinal)
+        if (string.IsNullOrWhiteSpace(returnUrl) || returnUrl == "/") return "/devices";
+        return Uri.TryCreate(returnUrl, UriKind.Relative, out _) && returnUrl.StartsWith('/') &&
+               !returnUrl.StartsWith("//", StringComparison.Ordinal)
             ? returnUrl
-            : "/";
+            : "/devices";
     }
 }

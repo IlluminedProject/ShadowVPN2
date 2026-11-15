@@ -14,7 +14,9 @@
         <dd><code class="text-break">@RequestId</code></dd>
     </dl>
 }
-<div class="actions"><a class="btn btn-outline-secondary" href="/">Back to dashboard</a></div>
+<div class="actions"><a class="btn btn-outline-secondary" href="@Navigation.BaseUri">Back to dashboard</a></div>
+
+@inject NavigationManager Navigation
 
 @code{
     [CascadingParameter] private HttpContext? HttpContext { get; set; }
