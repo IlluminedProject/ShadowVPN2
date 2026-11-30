@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using Microsoft.Extensions.Options;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Infrastructure.Containers.Docker;
@@ -15,6 +16,7 @@ public sealed class ContainerUpdater(
     private const int RollbackStopTimeoutSeconds = 5;
     private const int HealthCheckIntervalSeconds = 2;
     private const int HealthCheckTimeoutMinutes = 3;
+    private static readonly TimeSpan ImageCleanupTimeout = TimeSpan.FromSeconds(15);
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private string ContainerName => options.Value.ContainerName;
@@ -70,18 +72,22 @@ public sealed class ContainerUpdater(
         logger.LogInformation("Container update started for {ContainerName}, digest {ImageDigest}",
             ContainerName, digest);
         await _gate.WaitAsync(cancellationToken);
-        try { await UpdateCoreAsync(digest, cancellationToken); }
+        try {
+            var repository = await UpdateCoreAsync(digest, cancellationToken);
+            await PruneImagesAsync(repository, cancellationToken);
+        }
         finally { _gate.Release(); }
     }
 
-    private async Task UpdateCoreAsync(string digest, CancellationToken token) {
+    private async Task<string> UpdateCoreAsync(string digest, CancellationToken token) {
         if (!ImageDigest.IsValid(digest))
             throw new ArgumentException("A canonical sha256 image digest is required", nameof(digest));
         var rollback = await docker.InspectAsync(RollbackName, token);
         var original = await docker.InspectAsync(ContainerName, token);
         var source = original ?? rollback ??
             throw new InvalidOperationException("ShadowVPN2 container is missing and no rollback container exists");
-        var image = $"{GetImageRepository(source.Config.Image)}@{digest}";
+        var repository = GetImageRepository(source.Config.Image);
+        var image = $"{repository}@{digest}";
         logger.LogInformation(
             "Updating container {ContainerName} to {ImageReference}; rollback present: {RollbackPresent}",
             ContainerName, image, rollback is not null);
@@ -101,7 +107,7 @@ public sealed class ContainerUpdater(
         if (IsHealthy(original, image)) {
             logger.LogInformation("Container {ContainerName} is already healthy at {ImageReference}", ContainerName,
                 image);
-            return;
+            return repository;
         }
 
         var oldId = original.Id;
@@ -195,6 +201,60 @@ public sealed class ContainerUpdater(
         }
 
         logger.LogInformation("Container updated to {ImageDigest}", digest);
+        return repository;
+    }
+
+    private async Task PruneImagesAsync(string applicationRepository, CancellationToken token) {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(ImageCleanupTimeout);
+        var cleanupToken = deadline.Token;
+        try {
+            var settings = options.Value;
+            var updaterReference = settings.ImageReference;
+            if (string.IsNullOrWhiteSpace(updaterReference))
+                updaterReference = (await docker.InspectAsync(settings.SelfContainerName, cleanupToken))?.Config.Image;
+            var updaterRepository = TryGetImageRepository(updaterReference);
+            var images = await docker.ListImagesAsync(cleanupToken);
+            var usedIds = (await docker.ListContainersAsync(cleanupToken))
+                .Select(container => container.ImageId).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var image in images) {
+                if (!ImageDigest.IsValid(image.Id) || usedIds.Contains(image.Id) ||
+                    !IsProjectImage(image, applicationRepository, updaterRepository)) continue;
+
+                try {
+                    await docker.RemoveImageAsync(image.Id, cleanupToken);
+                }
+                catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Conflict) {
+                    logger.LogDebug(exception, "Docker retained image {ImageId}", image.Id);
+                }
+                catch (HttpRequestException exception) {
+                    logger.LogWarning(exception, "Could not remove unused image {ImageId}", image.Id);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception) {
+            logger.LogWarning(exception, "Could not finish unused image cleanup after successful update");
+        }
+    }
+
+    private static bool IsProjectImage(DockerImageSummary image, string applicationRepository,
+        string? updaterRepository) {
+        var hasReference = false;
+        foreach (var reference in (image.RepoTags ?? []).Concat(image.RepoDigests ?? [])) {
+            if (reference is "<none>:<none>" or "<none>@<none>") continue;
+            hasReference = true;
+            var repository = TryGetImageRepository(reference);
+            if (repository != applicationRepository && (updaterRepository is null || repository != updaterRepository))
+                return false;
+        }
+
+        // A replaced tag can leave an image with no repository reference at all.
+        return hasReference ||
+               (image.Labels?.TryGetValue("org.opencontainers.image.source", out var source) == true &&
+                string.Equals(source, "https://github.com/IlluminedProject/ShadowVPN2",
+                    StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task RemoveAsync(string id, CancellationToken token) {
@@ -211,13 +271,19 @@ public sealed class ContainerUpdater(
         container.Config.Image == image;
 
     private static string GetImageRepository(string reference) {
-        if (string.IsNullOrWhiteSpace(reference) || reference.StartsWith("sha256:", StringComparison.Ordinal) ||
-            (reference.Length == 64 && reference.All(Uri.IsHexDigit))) {
-            throw new InvalidOperationException(
-                "Cannot determine image repository from a container started by image ID");
-        }
+        return TryGetImageRepository(reference) ??
+               throw new InvalidOperationException(
+                   "Cannot determine image repository from a container started by image ID");
+    }
+
+    private static string? TryGetImageRepository(string? reference) {
+        if (string.IsNullOrWhiteSpace(reference) ||
+            reference.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ||
+            (reference.Length == 64 && reference.All(Uri.IsHexDigit))) return null;
 
         var atIndex = reference.IndexOf('@');
-        return atIndex >= 0 ? reference[..atIndex] : reference.Split(':')[0];
+        if (atIndex >= 0) reference = reference[..atIndex];
+        var tagIndex = reference.LastIndexOf(':');
+        return tagIndex > reference.LastIndexOf('/') ? reference[..tagIndex] : reference;
     }
 }

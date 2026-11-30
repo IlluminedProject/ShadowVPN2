@@ -7,6 +7,8 @@ namespace ShadowVPN2.Infrastructure.Containers.Docker;
 [JsonSourceGenerationOptions(JsonSerializerDefaults.General)]
 [JsonSerializable(typeof(DockerContainer))]
 [JsonSerializable(typeof(DockerImage))]
+[JsonSerializable(typeof(DockerImageSummary[]))]
+[JsonSerializable(typeof(DockerContainerSummary[]))]
 [JsonSerializable(typeof(DockerCreateRequest))]
 [JsonSerializable(typeof(DockerCreateHostConfig))]
 [JsonSerializable(typeof(DockerCreateResponse))]

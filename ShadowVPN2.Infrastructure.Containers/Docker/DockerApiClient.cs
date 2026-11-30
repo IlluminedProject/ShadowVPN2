@@ -54,6 +54,24 @@ public sealed class DockerApiClient : IDisposable {
         return await ReadAsync(response, DockerJsonContext.Default.DockerImage, token);
     }
 
+    public async Task<IReadOnlyList<DockerImageSummary>> ListImagesAsync(CancellationToken token) {
+        using var response = await _http.GetAsync("images/json", token);
+        return await ReadAsync(response, DockerJsonContext.Default.DockerImageSummaryArray, token);
+    }
+
+    public async Task<IReadOnlyList<DockerContainerSummary>> ListContainersAsync(CancellationToken token) {
+        using var response = await _http.GetAsync("containers/json?all=true", token);
+        return await ReadAsync(response, DockerJsonContext.Default.DockerContainerSummaryArray, token);
+    }
+
+    public async Task RemoveImageAsync(string id, CancellationToken token) {
+        using var response =
+            await _http.DeleteAsync($"images/{Uri.EscapeDataString(id)}?force=false&noprune=false", token);
+        if (response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.NotFound) return;
+        var error = await response.Content.ReadAsStringAsync(token);
+        throw new HttpRequestException($"Docker API {(int)response.StatusCode}: {error}", null, response.StatusCode);
+    }
+
     public async Task<DockerCreateResponse> CreateContainerAsync(string path, DockerCreateRequest body,
         CancellationToken token) {
         _logger.LogDebug("Docker create container: {Path}", path);
