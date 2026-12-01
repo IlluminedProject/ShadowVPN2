@@ -122,6 +122,7 @@ public sealed class ContainerUpdater(
 
             var createRequest = new DockerCreateRequest {
                 Image = image,
+                Env = original.Config.Env,
                 Healthcheck = original.Config.Healthcheck,
                 HostConfig = new DockerCreateHostConfig {
                     Name = original.HostConfig.RestartPolicy.Name,
