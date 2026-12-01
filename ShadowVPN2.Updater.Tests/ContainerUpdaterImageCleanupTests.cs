@@ -16,6 +16,10 @@ public sealed class ContainerUpdaterImageCleanupTests {
     private static readonly string Digest = ImageId('d');
     private static readonly string UpdatedImage = $"{AppRepository}@{Digest}";
 
+    private static string TargetImagePath {
+        get => $"/images/{Uri.EscapeDataString(UpdatedImage)}/json";
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -28,6 +32,7 @@ public sealed class ContainerUpdaterImageCleanupTests {
             ("GET", "/containers/shadowvpn2-rollback/json") => Response(HttpStatusCode.NotFound),
             ("GET", "/containers/shadowvpn2/json") =>
                 ContainerResponse("original", ImageId('a'), AppRepository + ":old", "healthy"),
+            ("GET", _) when path == TargetImagePath => TargetImageResponse(),
             ("POST", "/containers/create?name=shadowvpn2") => JsonResponse(new { Id = "candidate" }),
             ("GET", "/containers/candidate/json") =>
                 ContainerResponse("candidate", ImageId('b'), UpdatedImage, healthy ? "healthy" : "unhealthy"),
@@ -64,7 +69,8 @@ public sealed class ContainerUpdaterImageCleanupTests {
                     updater.UpdateAsync(Digest, CancellationToken.None));
             Assert.Contains("unhealthy", failure.Message);
             Assert.DoesNotContain(handler.Requests,
-                request => request.Path.StartsWith("/images/", StringComparison.Ordinal));
+                request => request.Path.StartsWith("/images/", StringComparison.Ordinal) &&
+                           request != ("GET", TargetImagePath));
             Assert.Contains(("POST", "/containers/original/start"), handler.Requests);
             return;
         }
@@ -89,8 +95,10 @@ public sealed class ContainerUpdaterImageCleanupTests {
     public async Task Already_healthy_update_retains_success_when_an_image_delete_fails() {
         using var handler = new DockerHandler((method, path) => (method, path) switch {
             ("GET", "/containers/shadowvpn2-rollback/json") => Response(HttpStatusCode.NotFound),
-            ("GET", "/containers/shadowvpn2/json") => ContainerResponse("current", ImageId('b'), UpdatedImage,
+            ("GET", "/containers/shadowvpn2/json") => ContainerResponse("current", ImageId('b'),
+                AppRepository + ":latest",
                 "healthy"),
+            ("GET", _) when path == TargetImagePath => TargetImageResponse(),
             ("GET", "/containers/shadowvpn2-updater/json") =>
                 ContainerResponse("updater", ImageId('c'), UpdaterRepository + ":current", "healthy"),
             ("GET", "/images/json") => JsonResponse(new[] {
@@ -127,6 +135,10 @@ public sealed class ContainerUpdaterImageCleanupTests {
                 ? null
                 : new Dictionary<string, string> { ["org.opencontainers.image.source"] = source }
         };
+    }
+
+    private static HttpResponseMessage TargetImageResponse() {
+        return JsonResponse(new { Id = ImageId('b'), RepoDigests = new[] { UpdatedImage } });
     }
 
     private static HttpResponseMessage ContainerResponse(string id, string imageId, string reference, string status,

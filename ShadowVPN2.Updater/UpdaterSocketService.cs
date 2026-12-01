@@ -210,6 +210,10 @@ public sealed class UpdaterSocketService(
         await _startGate.WaitAsync(stoppingToken);
         try {
             var current = Volatile.Read(ref _state);
+            if (!_socketReleased && current.UpdateId == request.UpdateId &&
+                current.ImageDigest == request.ImageDigest &&
+                current.Status is UpdaterStatus.Running or UpdaterStatus.Succeeded)
+                return current;
             if (_socketReleased || current.Status == UpdaterStatus.Running) {
                 return current with {
                     UpdateId = request.UpdateId, ImageDigest = request.ImageDigest, Status = UpdaterStatus.Failed,

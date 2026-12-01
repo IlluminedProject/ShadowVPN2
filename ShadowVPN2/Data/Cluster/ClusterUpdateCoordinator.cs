@@ -225,14 +225,6 @@ public sealed class ClusterUpdateCoordinator(
 
     private async Task ReconcileNodeAsync(ClusterUpdateResponse update, string localTag,
         ClusterTopologyResponse topology, CancellationToken cancellationToken) {
-        var local = await updaterClient.GetLocalStatusAsync(update.Id, update.ImageDigest, cancellationToken);
-        if (local.Status == UpdaterStatus.Failed)
-            throw new InvalidOperationException($"Updater could not inspect local image: {local.Error}");
-        if (string.Equals(local.ImageDigest, update.ImageDigest, StringComparison.Ordinal)) {
-            await updateService.CompleteAlreadyUpdatedLocalAsync(localTag, update.Id, cancellationToken);
-            return;
-        }
-
         var status = await updaterClient.GetStatusAsync(update.Id, update.ImageDigest, cancellationToken);
         var ownsStep = update.Nodes.Any(node =>
             node.NodeTag == localTag && node.Status == Contracts.Networking.ClusterUpdateNodeStatus.Claimed);

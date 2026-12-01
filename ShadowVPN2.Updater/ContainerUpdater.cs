@@ -45,6 +45,7 @@ public sealed class ContainerUpdater(
             throw new ArgumentException("A canonical sha256 image digest is required", nameof(digest));
         logger.LogInformation("Preparing image {ImageDigest} for container {ContainerName}", digest, ContainerName);
         var original = await docker.InspectAsync(ContainerName, cancellationToken) ??
+                       await docker.InspectAsync(RollbackName, cancellationToken) ??
                        throw new InvalidOperationException("The ShadowVPN2 container could not be found");
         var repository = GetImageRepository(original.Config.Image);
         var image = $"{repository}@{digest}";
@@ -57,6 +58,7 @@ public sealed class ContainerUpdater(
 
     public async Task<bool> IsPreparedAsync(string digest, CancellationToken cancellationToken) {
         var original = await docker.InspectAsync(ContainerName, cancellationToken) ??
+                       await docker.InspectAsync(RollbackName, cancellationToken) ??
                        throw new InvalidOperationException("The ShadowVPN2 container could not be found");
         var image = $"{GetImageRepository(original.Config.Image)}@{digest}";
         try {
@@ -91,20 +93,24 @@ public sealed class ContainerUpdater(
         logger.LogInformation(
             "Updating container {ContainerName} to {ImageReference}; rollback present: {RollbackPresent}",
             ContainerName, image, rollback is not null);
-        if (rollback is not null) await RemoveAsync(rollback.Id, token);
-        if (original is null) {
-            logger.LogWarning("Primary container is missing; restoring from rollback {RollbackName}", RollbackName);
-            await docker.PostActionAsync(source.Id, $"rename?name={Uri.EscapeDataString(ContainerName)}", null, token);
-            await docker.PostActionAsync(source.Id, "start", null, token);
+        if (rollback is not null) {
+            logger.LogWarning("Restoring previous container {ContainerId} before retrying update", rollback.Id);
+            if (original is not null) await RemoveAsync(original.Id, token);
+            await docker.PostActionAsync(rollback.Id, $"rename?name={Uri.EscapeDataString(ContainerName)}", null,
+                token);
+            await docker.PostActionAsync(rollback.Id, "start", null, token);
             original = await docker.InspectAsync(ContainerName, token) ??
                        throw new InvalidOperationException(
                            "ShadowVPN2 container is missing and no rollback container exists");
         }
 
+        original ??= source;
         if (original.Config.Labels?.TryGetValue("com.docker.compose.service", out var service) != true ||
             service != "shadowvpn2")
             throw new InvalidOperationException("Target container is not the ShadowVPN2 Compose service");
-        if (IsHealthy(original, image)) {
+        if (original.State.Running && original.State.Health?.Status == "healthy" &&
+            (original.Config.Image == image ||
+             original.Image == (await docker.InspectImageAsync(image, token)).Id)) {
             logger.LogInformation("Container {ContainerName} is already healthy at {ImageReference}", ContainerName,
                 image);
             return repository;
