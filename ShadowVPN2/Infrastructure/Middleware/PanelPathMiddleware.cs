@@ -7,13 +7,20 @@ public sealed class PanelPathMiddleware(
     GlobalConfigurationService configurationService) {
     public async Task InvokeAsync(HttpContext context) {
         var configuration = await configurationService.GetAsync(context.RequestAborted);
+        var panelPath = Normalize(configuration.PanelPath);
+        var path = context.Request.Path;
         if (!configuration.PublicSite.Enabled) {
-            await next(context);
+            if (path == "/")
+                context.Response.Redirect($"/devices{context.Request.QueryString}", true);
+            else
+                await next(context);
             return;
         }
 
-        var panelPath = Normalize(configuration.PanelPath);
-        var path = context.Request.Path;
+        if (path.Equals(panelPath, StringComparison.OrdinalIgnoreCase)) {
+            context.Response.Redirect($"{panelPath}/devices{context.Request.QueryString}", true);
+            return;
+        }
 
         if (path.StartsWithSegments(panelPath, out var panelPathValue)) {
             context.Request.PathBase = panelPath;
