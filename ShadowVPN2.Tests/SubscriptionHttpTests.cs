@@ -15,6 +15,7 @@ using ShadowVPN2.Data.Subscription.Exporters;
 using ShadowVPN2.Data.Subscription.Models.Connections;
 using ShadowVPN2.Data.Subscription.Renderers;
 using ShadowVPN2.Data.Subscription.Services;
+using ShadowVPN2.Infrastructure;
 using ShadowVPN2.Infrastructure.Middleware;
 using Xunit;
 using SubscriptionApplicationService = ShadowVPN2.Frontend.SubscriptionApplicationService;
@@ -26,6 +27,28 @@ using Hysteria2ConnectionInfo = ShadowVPN2.Data.Subscription.Models.Connections.
 namespace ShadowVPN2.Tests;
 
 public sealed class SubscriptionHttpTests {
+    [Theory]
+    [InlineData("/s/{0}")]
+    [InlineData("/PUBLICPAGE/s/{0}")]
+    public async Task Subscription_paths_are_not_proxied_to_public_site(string pathTemplate) {
+        var nextCalled = false;
+        var middleware = new PublicSiteMiddleware(_ => {
+            nextCalled = true;
+            return Task.CompletedTask;
+        }, new PublicSiteService(null!, null!));
+        var context = new DefaultHttpContext();
+        context.Request.Scheme = "http";
+        context.Request.Host = new HostString("localhost");
+        context.Request.PathBase = pathTemplate.StartsWith("/PUBLICPAGE", StringComparison.Ordinal)
+            ? new PathString("/PUBLICPAGE")
+            : PathString.Empty;
+        context.Request.Path = $"/s/{SubscriptionHost.Id}";
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(nextCalled);
+    }
+
     [Fact]
     public async Task Shared_url_negotiates_content_and_explicit_format_overrides_browser_headers() {
         await using var host = await SubscriptionHost.StartAsync();
