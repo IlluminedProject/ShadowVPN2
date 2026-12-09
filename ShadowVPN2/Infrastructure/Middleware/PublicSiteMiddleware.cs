@@ -51,14 +51,14 @@ public sealed class PublicSiteMiddleware(
     }
 
     private static bool IsApplicationPath(PathString path) {
-        return path.StartsWithSegments("/s") || path.StartsWithSegments("/api") ||
-               path.StartsWithSegments("/_") || path.StartsWithSegments("/panel") ||
-               path.StartsWithSegments("/Account") || path.StartsWithSegments("/admin") ||
-               path.StartsWithSegments("/devices") || path.StartsWithSegments("/nodes") ||
-               path.StartsWithSegments("/ShadowVPN2") || path.StartsWithSegments("/_content") ||
-               path.StartsWithSegments("/static") || path.StartsWithSegments("/css") ||
-               path.StartsWithSegments("/js") || path.StartsWithSegments("/images") ||
-               path.StartsWithSegments("/lib");
+        return path.StartsWithSegments("/s")
+               || path.StartsWithSegments("/api")
+               || path.StartsWithSegments("/_")
+               || path.StartsWithSegments("/static")
+               || path.StartsWithSegments("/css")
+               || path.StartsWithSegments("/js")
+               || path.StartsWithSegments("/images")
+               || path.StartsWithSegments("/lib");
     }
 
     private static string CreateNotFoundPage(PathString path) {
