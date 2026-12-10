@@ -27,6 +27,10 @@ public static class ApplicationServices {
         builder.Services.AddRazorComponents()
             .AddInteractiveServerComponents(options =>
                 options.DetailedErrors = builder.Environment.IsDevelopment());
+        builder.Services.AddOptions<TestModeOptions>().BindConfiguration("TestMode")
+            .Validate(options => options.IsValidFor(builder.Environment.EnvironmentName),
+                "TestMode requires ASPNETCORE_ENVIRONMENT=Testing, a token of at least 32 characters and valid setup values")
+            .ValidateOnStart();
         builder.Services.AddOptions<SingBoxOptions>().BindConfiguration("SingBox");
         builder.Services.AddOptions<FreeTurnOptions>().BindConfiguration("FreeTurn");
         builder.Services.AddOptions<LocalConfiguration>();

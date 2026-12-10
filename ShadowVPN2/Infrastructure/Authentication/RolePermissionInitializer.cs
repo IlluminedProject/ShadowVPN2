@@ -7,16 +7,9 @@ public class RolePermissionInitializer(
     IServiceScopeFactory scopeFactory,
     ILogger<RolePermissionInitializer> logger) : BackgroundService {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
-        logger.LogInformation("Starting role and permission synchronization...");
-
-        using var scope = scopeFactory.CreateScope();
-        var roleManager = scope.ServiceProvider
-            .GetRequiredService<Microsoft.AspNetCore.Identity.RoleManager<IdentityRole>>();
-
+        logger.LogInformation("Starting role and permission synchronization");
         try {
-            foreach (var (roleName, permissions) in AppRoles.DefaultRolePermissions) {
-                await SyncRolePermissions(roleManager, roleName, permissions, stoppingToken);
-            }
+            await SynchronizeAsync(stoppingToken);
         }
         catch (Exception ex) {
             logger.LogError(ex, "An error occurred while synchronizing roles and permissions");
@@ -24,6 +17,15 @@ public class RolePermissionInitializer(
 
         logger.LogInformation("Role and permission synchronization completed");
     }
+
+    public async Task SynchronizeAsync(CancellationToken cancellationToken = default) {
+        using var scope = scopeFactory.CreateScope();
+        var roleManager = scope.ServiceProvider
+            .GetRequiredService<Microsoft.AspNetCore.Identity.RoleManager<IdentityRole>>();
+        foreach (var (roleName, permissions) in AppRoles.DefaultRolePermissions)
+            await SyncRolePermissions(roleManager, roleName, permissions, cancellationToken);
+    }
+
 
     private async Task SyncRolePermissions(Microsoft.AspNetCore.Identity.RoleManager<IdentityRole> roleManager,
         string roleName,

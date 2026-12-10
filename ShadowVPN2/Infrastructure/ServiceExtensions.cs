@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
@@ -74,6 +75,24 @@ public static class ServiceExtensions {
             options.DefaultSignInScheme = IdentityConstants.ExternalScheme;
         });
 
+        if (builder.Environment.IsEnvironment("Testing") &&
+            !string.IsNullOrWhiteSpace(builder.Configuration["TestMode:AdminToken"])) {
+            authBuilder.AddPolicyScheme(TestModeTokenHandler.PolicyScheme, "Test token or identity cookie", options => {
+                options.ForwardDefaultSelector = context =>
+                    context.Request.Headers.Authorization.ToString()
+                        .StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ||
+                    (context.Request.Query.ContainsKey("access_token") &&
+                     (context.Request.Path.StartsWithSegments("/api/node/hub") ||
+                      context.Request.Path.StartsWithSegments("/api/devices/hub")))
+                        ? TestModeTokenHandler.SchemeName
+                        : IdentityConstants.ApplicationScheme;
+            });
+            authBuilder.AddScheme<AuthenticationSchemeOptions, TestModeTokenHandler>(
+                TestModeTokenHandler.SchemeName, _ => { });
+            builder.Services.PostConfigure<AuthenticationOptions>(options =>
+                options.DefaultScheme = TestModeTokenHandler.PolicyScheme);
+        }
+
         authBuilder.AddIdentityCookies();
         builder.Services.ConfigureApplicationCookie(options => {
             options.Events.OnRedirectToLogin = context => {
@@ -127,7 +146,8 @@ public static class ServiceExtensions {
             }
         });
 
-        builder.Services.AddHostedService<RolePermissionInitializer>();
+        builder.Services.AddSingleton<RolePermissionInitializer>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<RolePermissionInitializer>());
     }
 
     public static void SetupContainerValidation(this WebApplicationBuilder builder) {

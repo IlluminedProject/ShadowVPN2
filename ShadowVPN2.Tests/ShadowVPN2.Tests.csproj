@@ -22,4 +22,8 @@
     <ProjectReference Include="..\ShadowVPN2.Contracts\ShadowVPN2.Contracts.csproj"/>
     <ProjectReference Include="../ShadowVPN2.Infrastructure.Containers/ShadowVPN2.Infrastructure.Containers.csproj"/>
   </ItemGroup>
+
+  <ItemGroup>
+    <Folder Include="RouterSmoke\"/>
+  </ItemGroup>
 </Project>
