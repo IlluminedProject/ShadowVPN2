@@ -75,7 +75,8 @@ public class ClusterController(
     [HttpPost("generate-token")]
     [Authorize(Roles = AppRoles.Administrator)]
     public async Task<string> GenerateToken([FromBody] GenerateNodeJoinTokenRequest request) {
-        return await clusterService.GenerateJoinTokenAsync(request.Name, request.Domain);
+        return await clusterService.GenerateJoinTokenAsync(request.Name, request.Domain,
+            request.MeshListenerOnly, request.SiteOnly);
     }
 
     [HttpGet("nodes/{nodeId:guid}/join-token")]
@@ -88,7 +89,8 @@ public class ClusterController(
     [AllowAnonymous]
     public async Task<ClusterJoinResponse> ExchangeToken([FromBody] ClusterJoinRequest request,
         CancellationToken cancellationToken) {
-        return await clusterService.ExchangeTokenAsync(request, cancellationToken);
+        return await clusterService.ExchangeTokenAsync(request, HttpContext.Connection.RemoteIpAddress,
+            cancellationToken);
     }
 
     [HttpPost("finish-join")]

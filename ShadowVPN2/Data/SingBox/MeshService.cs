@@ -6,6 +6,7 @@ using System.Reactive.Linq;
 using System.Reactive.Threading.Tasks;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
+using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure.Configurations;
@@ -134,22 +135,13 @@ public sealed class MeshService(
             .LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/", pageSize: int.MaxValue, token: ct);
         var localNode = nodes.FirstOrDefault(node => node.NodeId == local.NodeId);
         var nodeNumber = localNode?.Number ?? local.NodeNumber;
+        var localMeshListenerOnly = localNode?.MeshListenerOnly == true;
         var peers = new List<WireGuardPeer>();
         if (global != null) {
             foreach (var node in nodes.Where(node => node.NodeId != local.NodeId && node.AwgPublicKey != null)
                          .OrderBy(node => node.Number)) {
-                var peer = new WireGuardPeer {
-                    PublicKey = node.AwgPublicKey!,
-                    AllowedIps = [$"{node.AwgMeshIp}/32"],
-                    PersistentKeepaliveInterval = 25
-                };
-                var host = await networkService.GetPublicHostAsync(node, ct);
-                if (host.HasValue) {
-                    peer.Address = host.Value.FormatForUri();
-                    peer.Port = global.AwgSettings.ListenPort.ListenPort;
-                }
-
-                peers.Add(peer);
+                var host = localMeshListenerOnly ? null : await networkService.GetPublicHostAsync(node, ct);
+                peers.Add(BuildPeer(node, host, global.AwgSettings.ListenPort.ListenPort, localMeshListenerOnly));
             }
         }
 
@@ -236,5 +228,23 @@ public sealed class MeshService(
         config.Outbounds.Add(new DirectOutboundConfig { Tag = "direct" });
         config.Log.Level = "info";
         return config;
+    }
+
+    internal static WireGuardPeer BuildPeer(EntityClusterNode peerNode, HostName? publicHost, int listenPort,
+        bool localMeshListenerOnly) {
+        var peer = new WireGuardPeer {
+            PublicKey = peerNode.AwgPublicKey!,
+            AllowedIps = [$"{peerNode.AwgMeshIp}/32"]
+        };
+
+        if (!localMeshListenerOnly) {
+            peer.PersistentKeepaliveInterval = 25;
+            if (publicHost.HasValue) {
+                peer.Address = publicHost.Value.FormatForUri();
+                peer.Port = listenPort;
+            }
+        }
+
+        return peer;
     }
 }

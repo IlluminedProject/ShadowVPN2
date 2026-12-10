@@ -40,6 +40,7 @@ public class SubscriptionService(
             if (contributor is null) continue;
 
             var endpoints = new List<SubscriptionEndpoint>();
+            // TODO MainDomain is not filtered by node.SiteOnly; do not point a protocol or global MainDomain at a site-only node.
             var mainDomain = settings.MainDomain ?? globalConfig.MainDomain;
             if (mainDomain is { } mainName) {
                 var mainHost = mainName.ToAddress();
@@ -59,7 +60,7 @@ public class SubscriptionService(
                 }
             }
 
-            foreach (var node in nodes.Where(n => !n.JoinSecret.HasValue)) {
+            foreach (var node in nodes.Where(n => !n.JoinSecret.HasValue && !n.SiteOnly)) {
                 var publicHost = await nodeNetworkService.GetManagementHostAsync(node);
                 if (!publicHost.HasValue) continue;
                 var host = publicHost.Value;

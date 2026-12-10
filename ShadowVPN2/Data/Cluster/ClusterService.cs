@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -25,18 +26,20 @@ public class ClusterService(
     RavenDbClusterAdminClient ravenDbClusterAdminClient,
     IOptions<LocalConfiguration> localConfiguration,
     ILogger<ClusterService> logger) {
-    public async Task<string> GenerateJoinTokenAsync(string name, HostName? domain) {
+    public async Task<string> GenerateJoinTokenAsync(string name, HostName? domain,
+        bool meshListenerOnly = false, bool siteOnly = false) {
         var existingNodes = await nodeService.GetNodesAsync();
         if (domain != null && existingNodes.Any(node => node.Domain == domain))
             throw new ArgumentException("Domain is already assigned to another node.");
 
         var seeds = await GetJoinSeedsAsync(existingNodes);
-        var node = await ReserveNodeAsync(name, domain);
+        var node = await ReserveNodeAsync(name, domain, meshListenerOnly, siteOnly);
 
         return SerializeJoinToken(node, seeds);
     }
 
-    internal async Task<EntityClusterNode> ReserveNodeAsync(string name, HostName? domain) {
+    internal async Task<EntityClusterNode> ReserveNodeAsync(string name, HostName? domain,
+        bool meshListenerOnly = false, bool siteOnly = false) {
         using var session = documentStore.OpenAsyncSession(new SessionOptions {
             TransactionMode = TransactionMode.ClusterWide
         });
@@ -55,6 +58,8 @@ public class ClusterService(
             NodeId = Guid.NewGuid(),
             Name = name,
             Domain = domain,
+            MeshListenerOnly = meshListenerOnly,
+            SiteOnly = siteOnly,
             JoinSecret = Guid.NewGuid()
         };
         await session.StoreAsync(node);
@@ -106,7 +111,7 @@ public class ClusterService(
     }
 
     public async Task<ClusterJoinResponse> ExchangeTokenAsync(ClusterJoinRequest request,
-        CancellationToken cancellationToken = default) {
+        IPAddress? remoteIpAddress = null, CancellationToken cancellationToken = default) {
         EntityClusterNode? pendingNodeSnapshot;
         using (var lookupSession = documentStore.OpenAsyncSession()) {
             var nodes = await lookupSession.Advanced.LoadStartingWithAsync<EntityClusterNode>(
@@ -135,6 +140,7 @@ public class ClusterService(
             !string.IsNullOrEmpty(localConfiguration.Value.AwgPrivateKey))
             localNode.AwgPublicKey = AwgKeyGenerator.GetPublicKey(localConfiguration.Value.AwgPrivateKey);
         await session.SaveChangesAsync(cancellationToken);
+        await SeedPendingNetworkAddressAsync(pendingNode, remoteIpAddress, cancellationToken);
         await PeerCertificateTrustService.UpsertAsync(new NodeCertificateTrust(pendingNode.NodeId,
             pendingNode.AwgMeshIp, pendingNode.CertificatePem), cancellationToken);
         await documentStore.Maintenance.Server.SendAsync(new PutClientCertificateOperation(
@@ -150,9 +156,13 @@ public class ClusterService(
         foreach (var peer in peerNodes.Where(node => node.NodeId != pendingNode.NodeId && node.AwgPublicKey != null)) {
             peerStatuses.TryGetValue(peer.NodeId, out var status);
             var host = peer.Domain ?? HostName.ParseOptional(status?.PublicIpv4 ?? status?.PublicIpv6);
-            if (host.HasValue)
+            if (host.HasValue) {
                 peers.Add(new AwgPeerInfo(peer.AwgPublicKey!, peer.AwgMeshIp,
                     host.Value.ToAddress(status?.ManagementPort)));
+            }
+            else if (pendingNode.MeshListenerOnly) {
+                peers.Add(new AwgPeerInfo(peer.AwgPublicKey!, peer.AwgMeshIp, null));
+            }
         }
 
         return new ClusterJoinResponse {
@@ -160,8 +170,39 @@ public class ClusterService(
                 .Select(node => new NodeCertificateTrust(node.NodeId, node.AwgMeshIp, node.CertificatePem!)).ToList(),
             AwgPeers = peers,
             AwgSettings = globalConfig.AwgSettings,
-            NodeNumber = pendingNode.Number
+            NodeNumber = pendingNode.Number,
+            MeshListenerOnly = pendingNode.MeshListenerOnly,
+            SiteOnly = pendingNode.SiteOnly
         };
+    }
+
+    internal async Task SeedPendingNetworkAddressAsync(EntityClusterNode pendingNode, IPAddress? remoteIpAddress,
+        CancellationToken cancellationToken) {
+        if (!pendingNode.MeshListenerOnly || pendingNode.Domain.HasValue || remoteIpAddress is null)
+            return;
+        if (remoteIpAddress.IsIPv4MappedToIPv6)
+            remoteIpAddress = remoteIpAddress.MapToIPv4();
+        if (IPAddress.IsLoopback(remoteIpAddress) || remoteIpAddress.IsIPv6LinkLocal)
+            return;
+
+        var statusId = NodeNetworkService.GetStatusId(pendingNode.NodeId);
+        using var session = documentStore.OpenAsyncSession();
+        var status = await session.LoadAsync<EntityNodeNetworkStatus>(statusId, cancellationToken);
+        if (status is not null &&
+            (!string.IsNullOrEmpty(status.PublicIpv4) || !string.IsNullOrEmpty(status.PublicIpv6)))
+            return;
+
+        status ??= new EntityNodeNetworkStatus { Id = statusId, NodeId = pendingNode.NodeId };
+        if (remoteIpAddress.AddressFamily == AddressFamily.InterNetwork)
+            status.PublicIpv4 = remoteIpAddress.ToString();
+        else if (remoteIpAddress.AddressFamily == AddressFamily.InterNetworkV6)
+            status.PublicIpv6 = remoteIpAddress.ToString();
+        else
+            return;
+
+        status.CheckedAt = DateTimeOffset.UtcNow;
+        await session.StoreAsync(status, statusId, cancellationToken);
+        await session.SaveChangesAsync(cancellationToken);
     }
 
     public async Task FinishJoinAsync(ClusterFinishJoinRequest request) {

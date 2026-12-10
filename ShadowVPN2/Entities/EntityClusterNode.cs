@@ -20,6 +20,17 @@ public class EntityClusterNode : IEntityId {
     public HostName? Domain { get; set; }
 
     /// <summary>
+    ///     When true, this node only accepts incoming AWG mesh connections and does not initiate outbound handshakes to peers.
+    /// </summary>
+    public bool MeshListenerOnly { get; set; }
+
+    /// <summary>
+    ///     When true, this node serves only the web site/panel and does not run VPN proxy protocols or appear in VPN
+    ///     subscriptions.
+    /// </summary>
+    public bool SiteOnly { get; set; }
+
+    /// <summary>
     ///     AmneziaWG public key for mesh networking (set when node completes join)
     /// </summary>
     public string? AwgPublicKey { get; set; }

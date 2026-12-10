@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
+using ShadowVPN2.Data;
 using ShadowVPN2.Data.Cluster;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Infrastructure.Configurations;
@@ -35,6 +36,7 @@ public sealed class ApplicationBootstrapper(
         await PeerCertificateTrustService.RestoreRootStoreAsync();
         await meshService.InitializeFromDatabaseAsync(CancellationToken.None);
         await RunMigrationsAsync();
+        await services.GetRequiredService<SingBoxService>().InitializeModeAsync(CancellationToken.None);
     }
 
     private async Task RunMigrationsAsync() {

@@ -80,7 +80,7 @@ public static class FirstLaunchExperienceHelpers {
                 temporaryCertificatePath.Value, token.NodeNumber, peers, awgPrivateKey,
                 certificate.ExportCertificatePem());
             await BootstrapSingBox(response.NodeNumber, response.AwgSettings, response.AwgPeers,
-                token.Seeds.Select(seed => seed.Address), awgPrivateKey, meshService);
+                token.Seeds.Select(seed => seed.Address), awgPrivateKey, response.MeshListenerOnly, meshService);
             await ConnectToAnyPeer(response);
             return (token, response, seedAddress);
         }
@@ -171,30 +171,43 @@ public static class FirstLaunchExperienceHelpers {
 
     private static async Task BootstrapSingBox(int nodeNumber, AwgGlobalSettings awgSettings,
         IEnumerable<AwgPeerInfo> peers, IEnumerable<HostAddress> seedAddresses, string awgPrivateKey,
-        MeshService meshService) {
-        _logger.Information("Starting bootstrap sing-box for initial cluster connectivity");
+        bool meshListenerOnly, MeshService meshService) {
+        _logger.Information(
+            "Starting bootstrap sing-box for initial cluster connectivity. Mesh listener mode: {MeshListenerMode}",
+            meshListenerOnly);
 
+        var meshPeers = BuildBootstrapPeers(peers, seedAddresses, awgSettings.ListenPort.ListenPort, meshListenerOnly);
+        await meshService.BootstrapAsync(nodeNumber, awgPrivateKey, awgSettings, meshPeers, CancellationToken.None);
+    }
+
+    internal static List<WireGuardPeer> BuildBootstrapPeers(IEnumerable<AwgPeerInfo> peers,
+        IEnumerable<HostAddress> seedAddresses, int listenPort, bool meshListenerOnly) {
+        var fallbackSeed = seedAddresses.FirstOrDefault(address => !string.IsNullOrEmpty(address.Host.Value));
         var meshPeers = new List<WireGuardPeer>();
 
         foreach (var peerInfo in peers) {
-            var peerAddress = peerInfo.PublicAddress;
-            if (string.IsNullOrEmpty(peerAddress.Host.Value)) {
-                peerAddress = seedAddresses
-                    .FirstOrDefault(address => !string.IsNullOrEmpty(address.Host.Value));
-            }
-
             var peer = new WireGuardPeer {
                 PublicKey = peerInfo.PublicKey,
-                AllowedIps = [$"{peerInfo.MeshIp}/32"],
-                Address = peerAddress.Host.Value,
-                Port = awgSettings.ListenPort.ListenPort,
-                PersistentKeepaliveInterval = 25
+                AllowedIps = [$"{peerInfo.MeshIp}/32"]
             };
+
+            if (!meshListenerOnly) {
+                var peerAddress = peerInfo.PublicAddress;
+                if (!peerAddress.HasValue || string.IsNullOrEmpty(peerAddress.Value.Host.Value))
+                    peerAddress = !string.IsNullOrEmpty(fallbackSeed.Host.Value) ? fallbackSeed : null;
+
+                if (peerAddress.HasValue) {
+                    peer.Address = peerAddress.Value.Host.FormatForUri();
+                    peer.Port = listenPort;
+                }
+
+                peer.PersistentKeepaliveInterval = 25;
+            }
 
             meshPeers.Add(peer);
         }
 
-        await meshService.BootstrapAsync(nodeNumber, awgPrivateKey, awgSettings, meshPeers, CancellationToken.None);
+        return meshPeers;
     }
 
 

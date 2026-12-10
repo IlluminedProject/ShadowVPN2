@@ -153,6 +153,20 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
         }
     }
 
+    public async Task StopAsync(CancellationToken ct = default) {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _lastSuccessfulJson = null;
+            _appliedConfig = null;
+            _appliedJson = null;
+            await StopCoreAsync().ConfigureAwait(false);
+        }
+        finally {
+            _gate.Release();
+        }
+    }
+
     private async Task SuperviseAsync() {
         while (true) {
             try {

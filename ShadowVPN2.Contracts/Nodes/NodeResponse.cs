@@ -25,4 +25,6 @@ public sealed class NodeResponse {
     public string? AwgPublicKey { get; set; }
     public string AwgMeshIp { get; set; } = string.Empty;
     public bool IsPending { get; set; }
+    public bool MeshListenerOnly { get; set; }
+    public bool SiteOnly { get; set; }
 }

@@ -1,4 +1,3 @@
-using System.Reflection;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Session;
 using ShadowVPN2.Data.Cluster;
@@ -41,8 +40,6 @@ public sealed class NodeAllocationTests(RavenServerFixture fixture) : IClassFixt
 
     private static Task<EntityClusterNode> ReserveAsync(IDocumentStore store) {
         var service = new ClusterService(store, null!, null!, null!, null!, null!, null!);
-        return (Task<EntityClusterNode>)typeof(ClusterService)
-            .GetMethod("ReserveNodeAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(service, ["New node", null])!;
+        return service.ReserveNodeAsync("New node", null);
     }
 }

@@ -9,9 +9,10 @@ public sealed class ClusterApplicationService(
     ClusterService clusterService,
     FrontendUserContext userContext) : IClusterApplicationService {
     public async Task<string> GenerateNodeJoinTokenAsync(string name, HostName? domain,
+        bool meshListenerOnly = false, bool siteOnly = false,
         CancellationToken cancellationToken = default) {
         await userContext.RequireRoleAsync(AppRoles.Administrator, cancellationToken);
-        return await clusterService.GenerateJoinTokenAsync(name, domain);
+        return await clusterService.GenerateJoinTokenAsync(name, domain, meshListenerOnly, siteOnly);
     }
 
     public async Task<string> GetNodeJoinTokenAsync(Guid nodeId, CancellationToken cancellationToken = default) {

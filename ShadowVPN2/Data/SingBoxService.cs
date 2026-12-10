@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Changes;
 using ShadowVPN2.Data.Certificates;
@@ -9,12 +10,14 @@ using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Proxy;
 using ShadowVPN2.Infrastructure.Authentication;
+using ShadowVPN2.Infrastructure.Configurations;
 
 namespace ShadowVPN2.Data;
 
 public class SingBoxService(
     ILogger<SingBoxService> logger,
     IDocumentStore documentStore,
+    IOptions<LocalConfiguration> localConfiguration,
     IEnumerable<ISingBoxConfigContributor> contributors,
     GlobalConfigurationService globalConfigurationService,
     ManagedCertificateService managedCertificateService,
@@ -38,10 +41,27 @@ public class SingBoxService(
     private readonly SingBoxProcessHandle _process = processManager.Create("proxy");
     private readonly SingBoxRuntimeClient _runtimeClient = runtimeClient;
     private int _disposed;
+    private volatile bool _siteOnly;
     private volatile bool _stopping;
 
     public bool IsRunning {
         get => _process.IsRunning;
+    }
+
+    public bool IsSiteOnly {
+        get => _siteOnly;
+    }
+
+    public async Task InitializeModeAsync(CancellationToken ct) {
+        using var session = documentStore.OpenAsyncSession();
+        var localNode = await session.Query<EntityClusterNode>()
+            .FirstOrDefaultAsync(node => node.NodeId == localConfiguration.Value.NodeId, ct);
+        _siteOnly = localNode?.SiteOnly == true;
+    }
+
+    public override async Task StartAsync(CancellationToken cancellationToken) {
+        await InitializeModeAsync(cancellationToken);
+        await base.StartAsync(cancellationToken);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
@@ -61,6 +81,12 @@ public class SingBoxService(
                 _ = RegenerateInBackgroundAsync();
             }));
 
+        using var nodesSubscription = documentStore.Changes()
+            .ForDocumentsInCollection<EntityClusterNode>()
+            .Subscribe(new ActionObserver<DocumentChange>(change => {
+                logger.LogInformation("Nodes collection changed, reconciling sing-box mode");
+                _ = RegenerateInBackgroundAsync();
+            }));
 
         await RegenerateInBackgroundAsync();
 
@@ -92,10 +118,24 @@ public class SingBoxService(
         await _configurationGate.WaitAsync(ct);
         try {
             if (_stopping) return;
+            using var session = documentStore.OpenAsyncSession();
+            var localNode = await session.Query<EntityClusterNode>()
+                .FirstOrDefaultAsync(node => node.NodeId == localConfiguration.Value.NodeId, ct);
+            if (localNode?.SiteOnly == true) {
+                if (!_siteOnly || _process.IsRunning)
+                    logger.LogInformation("Node is configured as site-only; stopping proxy sing-box");
+                _siteOnly = true;
+                var emptyContext = new SingBoxContext(new SingBoxConfig(), [], [], []);
+                foreach (var extension in _extensions) await extension.ConfigureAsync(emptyContext, ct);
+                await _process.StopAsync(ct);
+                foreach (var extension in _extensions) await extension.ApplyAsync(emptyContext, ct);
+                return;
+            }
+
+            _siteOnly = false;
             logger.LogInformation("Regenerating sing-box configuration");
             var configuration = await globalConfigurationService.GetAsync(ct);
             var protocols = configuration.Protocols;
-            using var session = documentStore.OpenAsyncSession();
             var clients = await session.Query<EntityClient>().ToListAsync(ct);
 
             var config = new SingBoxConfig();

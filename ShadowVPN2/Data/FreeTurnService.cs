@@ -16,6 +16,7 @@ namespace ShadowVPN2.Data;
 
 public sealed class FreeTurnService(
     IDocumentStore documentStore,
+    IOptions<LocalConfiguration> localConfiguration,
     GlobalConfigurationService globalConfigurationService,
     FreeTurnClientIdService clientIdService,
     IOptions<FreeTurnOptions> options,
@@ -44,7 +45,9 @@ public sealed class FreeTurnService(
         using var clientsSubscription = documentStore.Changes()
             .ForDocumentsInCollection<EntityClient>()
             .Subscribe(new ActionObserver<DocumentChange>(_ => RequestReconcile()));
-
+        using var nodesSubscription = documentStore.Changes()
+            .ForDocumentsInCollection<EntityClusterNode>()
+            .Subscribe(new ActionObserver<DocumentChange>(_ => RequestReconcile()));
         await ReconcileAsync(stoppingToken);
 
         try {
@@ -72,9 +75,15 @@ public sealed class FreeTurnService(
         _reconcileRequests.Writer.TryWrite(true);
     }
 
-    private async Task ReconcileAsync(CancellationToken cancellationToken) {
+    internal async Task ReconcileAsync(CancellationToken cancellationToken) {
         await _reconcileLock.WaitAsync(cancellationToken);
         try {
+            if (await IsLocalNodeSiteOnlyAsync(cancellationToken)) {
+                await StopAllAsync();
+                IsHealthy = true;
+                return;
+            }
+
             var configuration = await globalConfigurationService.GetAsync(cancellationToken);
             var clients = await GetClientsAsync(cancellationToken);
 
@@ -128,6 +137,13 @@ public sealed class FreeTurnService(
     private async Task<IReadOnlyList<EntityClient>> GetClientsAsync(CancellationToken cancellationToken) {
         using var session = documentStore.OpenAsyncSession();
         return await session.Query<EntityClient>().ToListAsync(cancellationToken);
+    }
+
+    private async Task<bool> IsLocalNodeSiteOnlyAsync(CancellationToken cancellationToken) {
+        using var session = documentStore.OpenAsyncSession();
+        var localNode = await session.Query<EntityClusterNode>()
+            .FirstOrDefaultAsync(node => node.NodeId == localConfiguration.Value.NodeId, cancellationToken);
+        return localNode?.SiteOnly == true;
     }
 
     private async Task WriteClientsFileAsync(IReadOnlyList<EntityClient> clients,

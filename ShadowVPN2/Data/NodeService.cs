@@ -182,6 +182,8 @@ public class NodeService(
         node = node.OrThrowNotFound("Node not found");
         node.Domain = normalizedDomain;
         node.Name = request.Name.Trim();
+        node.MeshListenerOnly = request.MeshListenerOnly;
+        node.SiteOnly = request.SiteOnly;
         await session.SaveChangesAsync(cancellationToken);
         if (normalizedDomain is { } domain)
             await managedCertificateService.TryReuseAsync(nodeId, [domain], cancellationToken);
@@ -257,7 +259,9 @@ public class NodeService(
                 Number = node.Number,
                 AwgPublicKey = node.AwgPublicKey,
                 AwgMeshIp = node.AwgMeshIp,
-                IsPending = node.JoinSecret.HasValue
+                IsPending = node.JoinSecret.HasValue,
+                MeshListenerOnly = node.MeshListenerOnly,
+                SiteOnly = node.SiteOnly
             };
         });
         return responses.ToList().AsReadOnly();

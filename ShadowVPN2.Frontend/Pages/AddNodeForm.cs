@@ -7,6 +7,8 @@ namespace ShadowVPN2.Frontend.Pages;
 public sealed class AddNodeForm {
     public string Name { get; set; } = "new-node";
     public HostName? Domain { get; set; }
+    public bool MeshListenerOnly { get; set; }
+    public bool SiteOnly { get; set; }
 
     [Range(1, 65535, ErrorMessage = "HTTPS port must be between 1 and 65535.")]
     public int WebPort { get; set; }

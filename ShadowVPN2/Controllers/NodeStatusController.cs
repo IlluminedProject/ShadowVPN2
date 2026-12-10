@@ -13,7 +13,7 @@ public class StatusController(SingBoxService singBoxService) : ControllerBase {
     public void GetStatus() {
         Response.Headers.AccessControlAllowOrigin = "*";
 
-        if (!singBoxService.IsRunning) {
+        if (!singBoxService.IsSiteOnly && !singBoxService.IsRunning) {
             throw new AppException(StatusCodes.Status503ServiceUnavailable, "Service unavailable");
         }
     }

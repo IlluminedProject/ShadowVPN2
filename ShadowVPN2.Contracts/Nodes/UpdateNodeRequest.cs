@@ -7,4 +7,6 @@ public sealed class UpdateNodeRequest {
     [Required] public string Name { get; set; } = string.Empty;
 
     public HostName? Domain { get; set; }
+    public bool MeshListenerOnly { get; set; }
+    public bool SiteOnly { get; set; }
 }
