@@ -1,13 +1,12 @@
 using ShadowVPN2.Contracts.Networking;
-using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Entities.Auth;
 using ShadowVPN2.Entities.Base;
+using ShadowVPN2.Entities.Routing;
 
 namespace ShadowVPN2.Entities;
 
 public class EntityGlobalConfiguration : IEntityId {
     public const string ConfigurationDocumentId = "GlobalConfiguration";
-
     public HostName? GlobalDomain { get; set; }
     public HostName? MainDomain { get; set; }
     public bool SelfRegistrationEnabled { get; set; } = true;
@@ -19,5 +18,6 @@ public class EntityGlobalConfiguration : IEntityId {
     public PublicSiteSettings PublicSite { get; set; } = new();
     public string PanelPath { get; set; } = "/panel";
     public RouterConfiguration Router { get; set; } = new();
+    public EntityRouterConfiguration RouterSecrets { get; set; } = new();
     public string Id { get; init; } = ConfigurationDocumentId;
 }
