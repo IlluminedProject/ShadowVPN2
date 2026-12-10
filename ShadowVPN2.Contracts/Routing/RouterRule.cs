@@ -1,0 +1,16 @@
+namespace ShadowVPN2.Contracts.Routing;
+
+public sealed class RouterRule {
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = string.Empty;
+    public bool Enabled { get; set; }
+    public List<string> Domains { get; set; } = [];
+    public List<string> DomainSuffixes { get; set; } = [];
+    public List<string> DestinationCidrs { get; set; } = [];
+    public List<RouterDestinationPortRange> DestinationPorts { get; set; } = [];
+    public List<RouterNetwork> Networks { get; set; } = [];
+    public List<Guid> GeoIpRuleSetIds { get; set; } = [];
+    public List<Guid> GeoSiteRuleSetIds { get; set; } = [];
+    public List<Guid> CustomRuleSetIds { get; set; } = [];
+    public RouterRoute Route { get; set; } = new();
+}
