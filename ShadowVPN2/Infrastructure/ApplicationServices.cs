@@ -115,10 +115,15 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<SingBoxRuntimeClient>();
         builder.Services.AddSingleton<MeshService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<MeshService>());
+        builder.Services.AddSingleton<RouterRouteCompiler>();
+        builder.Services.AddSingleton<RouterRuntimeClient>();
+        builder.Services.AddSingleton<RouterRuntimeService>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<RouterRuntimeService>());
         builder.Services.AddSingleton<ISingBoxExtension, RemoveEmptyInboundsExtension>();
         builder.Services.AddSingleton<NaiveProxySharedPortExtension>();
         builder.Services.AddSingleton<ISingBoxExtension>(sp => sp.GetRequiredService<NaiveProxySharedPortExtension>());
         builder.Services.AddSingleton<ISingBoxExtension, PortRangeRedirectService>();
+        builder.Services.AddSingleton<ISingBoxExtension, RouterSingBoxExtension>();
         builder.Services.AddSingleton<SingBoxService>();
         builder.Services.AddSingleton<FreeTurnClientIdService>();
         builder.Services.AddSingleton<FreeTurnService>();

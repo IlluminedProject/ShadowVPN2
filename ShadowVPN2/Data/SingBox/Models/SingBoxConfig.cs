@@ -34,5 +34,7 @@ public class SingBoxLogConfig {
 }
 
 public class SingBoxRouteConfig {
-    [JsonPropertyName("rules")] public List<object> Rules { get; set; } = new();
+    [JsonPropertyName("rules")] public List<SingBoxRouteRule> Rules { get; set; } = [];
+    [JsonPropertyName("rule_set")] public List<SingBoxRuleSetConfig> RuleSet { get; set; } = [];
+    [JsonPropertyName("final")] public string? Final { get; set; }
 }

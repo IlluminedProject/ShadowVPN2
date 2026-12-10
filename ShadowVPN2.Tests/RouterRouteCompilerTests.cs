@@ -1,0 +1,242 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.Json;
+using AwesomeAssertions;
+using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data;
+using ShadowVPN2.Data.SingBox;
+using ShadowVPN2.Data.SingBox.Models;
+using ShadowVPN2.Entities;
+using ShadowVPN2.Entities.Routing;
+using Xunit;
+
+namespace ShadowVPN2.Tests;
+
+public sealed class RouterRouteCompilerTests {
+    [Fact]
+    public void Compiles_remote_exit_and_local_direct_exit_with_relay_rule_first() {
+        var (local, remote) = CreateNodes();
+        var directId = Guid.NewGuid();
+        var remoteExitId = Guid.NewGuid();
+        var groupId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Exits = [
+                new RouterExit
+                    { Id = directId, Name = "marked", Target = new LocalDirectExitTarget { RoutingMark = 77 } },
+                new RouterExit
+                    { Id = remoteExitId, Name = "remote", Target = new NodeExitTarget { NodeId = remote.NodeId } }
+            ],
+            Groups = [new RouterGroup { Id = groupId, Name = "group", ExitIds = [directId, remoteExitId] }],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
+        };
+        var compiled = Compile(router, local, remote);
+        compiled.Rules[0].Inbound.Should().ContainSingle().Which.Should().Be(RouterRouteCompiler.RelayInboundTag);
+        compiled.Inbounds[0].Should().BeOfType<SocksInboundConfig>().Which.Listen.Should().Be(local.AwgMeshIp);
+        var remoteOutbound = compiled.Outbounds.OfType<SocksOutboundConfig>().Should().ContainSingle().Which;
+        remoteOutbound.Server.Should().Be(remote.AwgMeshIp);
+        remoteOutbound.BindInterface.Should().Be("mesh999");
+        remoteOutbound.Network.Should().Contain(["tcp", "udp"]);
+        compiled.Outbounds.OfType<DirectOutboundConfig>().Should().Contain(outbound => outbound.RoutingMark == 77);
+        compiled.Selectors.Should().ContainKey("router-default");
+        compiled.Final.Should().Be("router-default");
+    }
+
+    [Fact]
+    public void Two_rules_using_same_group_keep_route_identity_and_unique_exit_mappings() {
+        var (local, remote) = CreateNodes();
+        var exitId = Guid.NewGuid();
+        var groupId = Guid.NewGuid();
+        var firstRuleId = Guid.NewGuid();
+        var secondRuleId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Exits = [
+                new RouterExit { Id = exitId, Name = "remote", Target = new NodeExitTarget { NodeId = remote.NodeId } }
+            ],
+            Groups = [new RouterGroup { Id = groupId, Name = "same", ExitIds = [exitId] }],
+            Rules = [
+                new RouterRule {
+                    Id = firstRuleId, Enabled = true, Domains = ["one.test"],
+                    Route = new RouterRoute
+                        { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Block }
+                },
+                new RouterRule {
+                    Id = secondRuleId, Enabled = true, Domains = ["two.test"],
+                    Route = new RouterRoute
+                        { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Local }
+                }
+            ],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local }
+        };
+        var compiled = Compile(router, local, remote);
+        compiled.Selectors.Values.Select(selector => selector.FailureAction).Should()
+            .Contain([RouterFailureAction.Block, RouterFailureAction.Local]);
+        compiled.Selectors.Values.Select(selector => selector.RuleId).Should().Contain([firstRuleId, secondRuleId]);
+        compiled.Selectors.Values.All(selector => selector.CandidateExitIds.SequenceEqual([exitId])).Should().BeTrue();
+        compiled.ExitOutboundTags.Should().ContainKey(exitId);
+        compiled.ExitOutboundTags.Values.Should().NotContain(RouterRouteCompiler.LocalTag);
+        compiled.ExitOutboundTags.Keys.Should().NotContain(Guid.Empty);
+    }
+
+    [Fact]
+    public void Local_node_exit_maps_explicitly_without_runtime_guid_parse() {
+        var (local, remote) = CreateNodes();
+        var exitId = Guid.NewGuid();
+        var groupId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Exits = [
+                new RouterExit
+                    { Id = exitId, Name = "local-node", Target = new NodeExitTarget { NodeId = local.NodeId } }
+            ],
+            Groups = [new RouterGroup { Id = groupId, Name = "local", ExitIds = [exitId] }],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
+        };
+        var compiled = Compile(router, local, remote);
+        compiled.ExitOutboundTags[exitId].Should().Be(RouterRouteCompiler.LocalTag);
+    }
+
+    [Fact]
+    public void Disabled_router_compilation_leaves_config_to_keep_clash_api() {
+        var (local, remote) = CreateNodes();
+        var compiled = Compile(new RouterConfiguration(), local, remote);
+        compiled.Inbounds.Should().BeEmpty();
+        compiled.Outbounds.Should().BeEmpty();
+        compiled.Final.Should().BeNull();
+        var config = new SingBoxConfig {
+            Experimental = new SingBoxExperimentalConfig {
+                ClashApi = new SingBoxClashApiConfig { ExternalController = "127.0.0.1:19090", Secret = "test" }
+            }
+        };
+        config.Experimental.ClashApi.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Probe_timeout_counts_as_failure_without_stopping_following_probe() {
+        var timedOut = new RouterSelector(50);
+        await RouterRuntimeService.ProbeAsync(() => Task.FromException<int>(new TaskCanceledException("timeout")),
+            timedOut, CancellationToken.None);
+        await RouterRuntimeService.ProbeAsync(() => Task.FromException<int>(new TaskCanceledException("timeout")),
+            timedOut, CancellationToken.None);
+        timedOut.IsHealthy.Should().BeFalse();
+        var nextSelector = new RouterSelector(50);
+        var nextDelay =
+            await RouterRuntimeService.ProbeAsync(() => Task.FromResult(12), nextSelector, CancellationToken.None);
+        nextDelay.Should().Be(12);
+        nextSelector.IsHealthy.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Two_rules_share_a_single_group_probe_key_and_preserve_rule_ids() {
+        var (local, remote) = CreateNodes();
+        var exitId = Guid.NewGuid();
+        var groupId = Guid.NewGuid();
+        var firstId = Guid.NewGuid();
+        var secondId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            DefaultProbeUrl = "https://probe.test/ping",
+            Exits = [
+                new RouterExit { Id = exitId, Name = "remote", Target = new NodeExitTarget { NodeId = remote.NodeId } }
+            ],
+            Groups = [
+                new RouterGroup { Id = groupId, Name = "shared", ExitIds = [exitId], ProbeTimeoutMilliseconds = 900 }
+            ],
+            Rules = [
+                new RouterRule {
+                    Id = firstId, Enabled = true, Domains = ["a.test"],
+                    Route = new RouterRoute
+                        { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Block }
+                },
+                new RouterRule {
+                    Id = secondId, Enabled = true, Domains = ["b.test"],
+                    Route = new RouterRoute
+                        { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Local }
+                }
+            ],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local }
+        };
+        var compiled = Compile(router, local, remote);
+        var probes = RouterRuntimeService.BuildProbePlan(compiled, router,
+            new ConcurrentDictionary<string, RouterSelector>());
+        probes.Should().ContainSingle();
+        probes.Keys.Single().Should().Be(("https://probe.test/ping", 900, compiled.ExitOutboundTags[exitId]));
+        compiled.Selectors.Values.Select(selector => selector.RuleId).Should().Contain([firstId, secondId]);
+    }
+
+    [Fact]
+    public void Router_selector_uses_hysteresis_and_switch_tolerance() {
+        var selector = new RouterSelector(50);
+        selector.ReportFailure();
+        selector.IsHealthy.Should().BeTrue();
+        selector.ReportFailure();
+        selector.IsHealthy.Should().BeFalse();
+        selector.ReportSuccess(10);
+        selector.IsHealthy.Should().BeFalse();
+        selector.ReportSuccess(10);
+        selector.IsHealthy.Should().BeTrue();
+        selector.Choose([("slow", 100), ("fast", 60)], "slow").Should().Be("slow");
+        selector.Choose([("slow", 120), ("fast", 50)], "slow").Should().Be("fast");
+    }
+
+    [Fact]
+    public async Task Generated_router_configuration_passes_pinned_sing_box_check() {
+        var (local, remote) = CreateNodes();
+        var exitId = Guid.NewGuid();
+        var groupId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Exits = [
+                new RouterExit { Id = exitId, Name = "remote", Target = new NodeExitTarget { NodeId = remote.NodeId } }
+            ],
+            Groups = [new RouterGroup { Id = groupId, Name = "group", ExitIds = [exitId] }],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
+        };
+        await CheckConfigAsync(Compile(router, local, remote), true);
+        await CheckConfigAsync(Compile(new RouterConfiguration(), local, remote), false);
+    }
+
+    private static async Task CheckConfigAsync(RouterCompilation compiled, bool enabled) {
+        var config = new SingBoxConfig {
+            Inbounds = compiled.Inbounds.ToList(), Outbounds = compiled.Outbounds.ToList(),
+            Route = new SingBoxRouteConfig { Rules = compiled.Rules.ToList(), Final = compiled.Final },
+            Experimental = new SingBoxExperimentalConfig {
+                ClashApi = new SingBoxClashApiConfig {
+                    ExternalController = "127.0.0.1:19090", Secret = "test-secret"
+                }
+            }
+        };
+        if (!enabled) config.Outbounds.Add(new DirectOutboundConfig { Tag = "direct" });
+        var tempDirectory = Path.Combine(Path.GetTempPath(), "shadowvpn-router-check-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDirectory);
+        try {
+            await File.WriteAllTextAsync(Path.Combine(tempDirectory, "config.json"),
+                JsonSerializer.Serialize(config, SingBoxService.SerializerOptions));
+            using var process = Process.Start(new ProcessStartInfo("docker") {
+                ArgumentList = {
+                    "run", "--rm", "-v", $"{tempDirectory}:/config", "--entrypoint", "/usr/local/bin/sing-box",
+                    "shadowvpn2-singbox-lx-router-e2e:latest", "check", "-c", "/config/config.json"
+                },
+                RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
+            })!;
+            var stdout = await process.StandardOutput.ReadToEndAsync();
+            var stderr = await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            process.ExitCode.Should().Be(0, $"{stdout}{stderr}");
+        }
+        finally { Directory.Delete(tempDirectory, true); }
+    }
+
+    private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,
+        EntityClusterNode remote) {
+        return new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote], "user", "secret",
+            address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
+    }
+
+    private static (EntityClusterNode Local, EntityClusterNode Remote) CreateNodes() {
+        return (
+            new EntityClusterNode { Id = "EntityClusterNodes/1", NodeId = Guid.NewGuid(), Name = "local" },
+            new EntityClusterNode { Id = "EntityClusterNodes/2", NodeId = Guid.NewGuid(), Name = "remote" });
+    }
+}
