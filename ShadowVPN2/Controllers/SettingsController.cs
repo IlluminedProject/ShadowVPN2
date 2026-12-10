@@ -61,8 +61,8 @@ public class SettingsController(SettingsService settingsService) : ControllerBas
 
     [HttpPost("public-site")]
     [Authorize(Policy = AppPermissions.Settings.Manage)]
-    public async Task SavePublicSite(UpdatePublicSiteSettingsRequest request,
-        PublicSiteService publicSiteService, CancellationToken cancellationToken) {
+    public async Task SavePublicSite([FromBody] UpdatePublicSiteSettingsRequest request,
+        [FromServices] PublicSiteService publicSiteService, CancellationToken cancellationToken) {
         await publicSiteService.SaveAsync(new PublicSiteSettings {
             Enabled = request.Enabled, SourceUrl = request.SourceUrl, PanelPath = request.PanelPath
         }, cancellationToken);
