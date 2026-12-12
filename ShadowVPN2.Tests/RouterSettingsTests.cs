@@ -1,14 +1,18 @@
+using System.Net;
 using System.Text.Json;
 using AwesomeAssertions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Protocols;
 using ShadowVPN2.Data.Routing;
+using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Routing;
+using ShadowVPN2.Infrastructure.Configurations;
 using Xunit;
 
 namespace ShadowVPN2.Tests;
@@ -115,7 +119,10 @@ public sealed class RouterSettingsTests {
         var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
         using var globalConfigurationService =
             new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
-        var service = new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator());
+        var synchronizer = new RouterRuleSetSynchronizer(new EmptyHttpClientFactory(),
+            NullLogger<RouterRuleSetSynchronizer>.Instance);
+        var service =
+            new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer);
         await service.UpdateAsync(new RouterSettingsRequest { Router = new RouterSettingsDto { Enabled = true } });
         var saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().NotBeNullOrWhiteSpace();
@@ -129,5 +136,90 @@ public sealed class RouterSettingsTests {
         saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().Be(username);
         saved.RouterSecrets.RelayPassword.Should().Be(password);
+    }
+
+    [Fact]
+    public void Catalog_rule_sets_ignore_unused_url_but_custom_urls_require_matching_extension() {
+        var validator = new RouterSettingsValidator();
+        var catalogRequest = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                RuleSets = [
+                    new RouterRuleSet {
+                        Id = Guid.NewGuid(), Name = "catalog", Source = RouterRuleSetSource.GeoIpCatalog,
+                        CatalogName = "us", Format = RouterRuleSetFormat.Binary,
+                        Url = "https://legacy.example/unused.txt"
+                    }
+                ]
+            }
+        };
+        validator.Validate(catalogRequest).IsValid.Should().BeTrue();
+
+        catalogRequest.Router.RuleSets[0].Source = RouterRuleSetSource.CustomUrl;
+        catalogRequest.Router.RuleSets[0].Url = "https://rules.example/list.json";
+        catalogRequest.Router.RuleSets[0].Format = RouterRuleSetFormat.Binary;
+        validator.Validate(catalogRequest).IsValid.Should().BeFalse();
+
+        catalogRequest.Router.RuleSets[0].Url = "https://rules.example/list.srs";
+        validator.Validate(catalogRequest).IsValid.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Rule_set_http_handler_rejects_non_public_addresses() {
+        foreach (var address in new[] {
+                     "0.0.0.0", "127.0.0.1", "10.1.2.3", "172.20.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1",
+                     "192.0.2.1", "198.51.100.1", "203.0.113.1", "::1", "fc00::1", "fe80::1", "2001:db8::1", "2002::1"
+                 })
+            RouterRuleSetHttpHandler.IsPublicAddress(IPAddress.Parse(address)).Should().BeFalse(address);
+
+        RouterRuleSetHttpHandler.IsPublicAddress(IPAddress.Parse("1.1.1.1")).Should().BeTrue();
+        RouterRuleSetHttpHandler.IsPublicAddress(IPAddress.Parse("2606:4700:4700::1111")).Should().BeTrue();
+    }
+
+    [RavenServerFact]
+    public async Task Router_runtime_status_reads_remote_state_from_replicated_document() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var store = await fixture.CreateStoreAsync();
+        var localNodeId = Guid.NewGuid();
+        var remoteNodeId = Guid.NewGuid();
+        var exitId = Guid.NewGuid();
+        using (var session = store.OpenAsyncSession()) {
+            await session.StoreAsync(new EntityRouterRuntimeState {
+                Id = RouterRuntimeService.GetStateId(remoteNodeId), NodeId = remoteNodeId,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Exits = [new RouterExitStatus { ExitId = exitId, Available = true, DelayMilliseconds = 17 }],
+                Routes = [
+                    new RouterRouteStatus
+                        { RuleId = Guid.NewGuid(), SelectedOutbound = "router-exit", FallbackActive = false }
+                ]
+            });
+            await session.SaveChangesAsync();
+        }
+
+        var runtime = new RouterRuntimeService(
+            Options.Create(new LocalConfiguration { NodeId = localNodeId }),
+            new RouterRuntimeClient(new SingBoxRuntimeEndpoint()), store,
+            NullLogger<RouterRuntimeService>.Instance);
+
+        var status = await runtime.GetStatusAsync(remoteNodeId);
+
+        status.Should().NotBeNull();
+        status!.NodeId.Should().Be(remoteNodeId);
+        status.Exits.Should().ContainSingle().Which.ExitId.Should().Be(exitId);
+        status.Exits[0].DelayMilliseconds.Should().Be(17);
+        status.Routes.Should().ContainSingle().Which.SelectedOutbound.Should().Be("router-exit");
+    }
+
+    private sealed class EmptyHttpClientFactory : IHttpClientFactory {
+        public HttpClient CreateClient(string name) {
+            return new HttpClient(new EmptyHttpMessageHandler());
+        }
+    }
+
+    private sealed class EmptyHttpMessageHandler : HttpMessageHandler {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
     }
 }

@@ -1,0 +1,268 @@
+<section aria-label="Router rules">
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+        <div>
+            <h2 class="h4 mb-1">Routing rules</h2>
+            <p class="text-body-secondary mb-0">Rules are evaluated in order. Move specific rules before broader
+                rules.</p>
+        </div>
+        <button type="button" class="btn btn-outline-primary" @onclick="AddRule">Add rule</button>
+    </div>
+
+    @if (Model.Rules.Count == 0)
+    {
+        <p class="text-body-secondary">No routing rules. The default route handles all traffic.</p>
+    }
+    @foreach (var rule in Model.Rules.ToArray())
+    {
+        var index = Model.Rules.IndexOf(rule);
+        <section class="settings-item" @key="rule.Id">
+            <header class="settings-item-header d-flex flex-wrap gap-2 align-items-center">
+                <div class="form-check form-switch me-auto">
+                    <InputCheckbox id="@($"rule-{rule.Id}-enabled")" class="form-check-input" @bind-Value="rule.Enabled"
+                                   @bind-Value:after="NotifyChanged"/>
+                    <label class="form-check-label" for="@($"rule-{rule.Id}-enabled")">Enabled</label>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-secondary" title="Move up" disabled="@(index == 0)"
+                        @onclick="() => Move(rule, -1)">↑
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" title="Move down"
+                        disabled="@(index == Model.Rules.Count - 1)" @onclick="() => Move(rule, 1)">↓
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger" @onclick="() => _pendingDelete = rule">
+                    Delete
+                </button>
+            </header>
+            <div class="settings-item-body">
+                <div class="row g-3">
+                    <div class="col-md-6 field">
+                        <label class="form-label" for="@($"rule-{rule.Id}-name")">Name</label>
+                        <InputText id="@($"rule-{rule.Id}-name")" class="form-control" @bind-Value="rule.Name"
+                                   @bind-Value:after="NotifyChanged"/>
+                        <ValidationMessage For="() => rule.Name"/>
+                    </div>
+                    <div class="col-md-6 field">
+                        <label class="form-label" for="@($"rule-{rule.Id}-domains")">Domains (one per line)</label>
+                        <textarea id="@($"rule-{rule.Id}-domains")" class="form-control" value="@_domains[rule.Id]"
+                                  @onchange="args => SetLinesAndNotify(rule, rule.Domains, args.Value?.ToString() ?? string.Empty, _domains)"></textarea>
+                    </div>
+                    <div class="col-md-6 field">
+                        <label class="form-label" for="@($"rule-{rule.Id}-suffixes")">Domain suffixes (one per
+                            line)</label>
+                        <textarea id="@($"rule-{rule.Id}-suffixes")" class="form-control" value="@_suffixes[rule.Id]"
+                                  @onchange="args => SetLinesAndNotify(rule, rule.DomainSuffixes, args.Value?.ToString() ?? string.Empty, _suffixes)"></textarea>
+                    </div>
+                    <div class="col-md-6 field">
+                        <label class="form-label" for="@($"rule-{rule.Id}-cidrs")">Destination CIDRs (one per
+                            line)</label>
+                        <textarea id="@($"rule-{rule.Id}-cidrs")" class="form-control" value="@_cidrs[rule.Id]"
+                                  @onchange="args => SetLinesAndNotify(rule, rule.DestinationCidrs, args.Value?.ToString() ?? string.Empty, _cidrs)"></textarea>
+                    </div>
+                    <div class="col-md-6 field">
+                        <label class="form-label" for="@($"rule-{rule.Id}-ports")">Destination port ranges (e.g. 80 or
+                            8000-8100, one per line)</label>
+                        <textarea id="@($"rule-{rule.Id}-ports")" class="form-control" value="@_ports[rule.Id]"
+                                  @onchange="args => SetPortsAndNotify(rule, args.Value?.ToString() ?? string.Empty)"></textarea>
+                    </div>
+                    <div class="col-md-6 field">
+                        <label class="form-label" for="@($"rule-{rule.Id}-networks")">Networks</label>
+                        @foreach (var network in Enum.GetValues<RouterNetwork>())
+                        {
+                            <div class="form-check">
+                                <input id="@($"rule-{rule.Id}-network-{network}")" class="form-check-input"
+                                       type="checkbox"
+                                       checked="@rule.Networks.Contains(network)"
+                                       @onchange="e => ToggleNetwork(rule, network, e.Value is true)"/>
+                                <label class="form-check-label"
+                                       for="@($"rule-{rule.Id}-network-{network}")">@network</label>
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <div class="row g-3 mt-1">
+                    <div class="col-md-4 field">
+                        <fieldset>
+                            <legend class="form-label">GeoIP rule sets</legend>
+                            @foreach (var set in Model.RuleSets.Where(x => x.Source == RouterRuleSetSource.GeoIpCatalog))
+                            {
+                                <div class="form-check">
+                                    <input id="@($"rule-{rule.Id}-geoip-{set.Id}")" class="form-check-input"
+                                           type="checkbox"
+                                           checked="@rule.GeoIpRuleSetIds.Contains(set.Id)"
+                                           @onchange="e => ToggleRuleSet(rule.GeoIpRuleSetIds, set.Id, e.Value is true)"/>
+                                    <label class="form-check-label"
+                                           for="@($"rule-{rule.Id}-geoip-{set.Id}")">@set.Name (@set.CatalogName)</label>
+                                </div>
+                            }
+                        </fieldset>
+                    </div>
+                    <div class="col-md-4 field">
+                        <fieldset>
+                            <legend class="form-label">GeoSite rule sets</legend>
+                            @foreach (var set in Model.RuleSets.Where(x => x.Source == RouterRuleSetSource.GeoSiteCatalog))
+                            {
+                                <div class="form-check">
+                                    <input id="@($"rule-{rule.Id}-geosite-{set.Id}")" class="form-check-input"
+                                           type="checkbox"
+                                           checked="@rule.GeoSiteRuleSetIds.Contains(set.Id)"
+                                           @onchange="e => ToggleRuleSet(rule.GeoSiteRuleSetIds, set.Id, e.Value is true)"/>
+                                    <label class="form-check-label"
+                                           for="@($"rule-{rule.Id}-geosite-{set.Id}")">@set.Name (@set.CatalogName)</label>
+                                </div>
+                            }
+                        </fieldset>
+                    </div>
+                    <div class="col-md-4 field">
+                        <fieldset>
+                            <legend class="form-label">Custom rule sets</legend>
+                            @foreach (var set in Model.RuleSets.Where(x => x.Source == RouterRuleSetSource.CustomUrl))
+                            {
+                                <div class="form-check">
+                                    <input id="@($"rule-{rule.Id}-custom-{set.Id}")" class="form-check-input"
+                                           type="checkbox"
+                                           checked="@rule.CustomRuleSetIds.Contains(set.Id)"
+                                           @onchange="e => ToggleRuleSet(rule.CustomRuleSetIds, set.Id, e.Value is true)"/>
+                                    <label class="form-check-label"
+                                           for="@($"rule-{rule.Id}-custom-{set.Id}")">@set.Name</label>
+                                </div>
+                            }
+                        </fieldset>
+                    </div>
+                </div>
+
+                <RouterRouteEditor Route="rule.Route" Exits="Model.Exits" Groups="Model.Groups" Changed="NotifyChanged"
+                                   Label="Route"/>
+            </div>
+        </section>
+    }
+
+    <RouterRouteEditor Route="Model.DefaultRoute" Exits="Model.Exits" Groups="Model.Groups" Changed="NotifyChanged"
+                       Label="Default route"/>
+</section>
+
+@if (_pendingDelete is not null)
+{
+    <ConfirmDialog Title="Delete router rule"
+                   Message="Delete this rule? This change takes effect when you save settings."
+                   ConfirmText="Delete rule" OnConfirm="ConfirmDelete" OnCancel="() => _pendingDelete = null"/>
+}
+
+@code {
+    [Parameter][EditorRequired] public RouterSettingsDto Model { get; set; } = new();
+    [Parameter] public EventCallback Changed { get; set; }
+    private RouterRule? _pendingDelete;
+    private readonly Dictionary<Guid, string> _domains = [];
+    private readonly Dictionary<Guid, string> _suffixes = [];
+    private readonly Dictionary<Guid, string> _cidrs = [];
+    private readonly Dictionary<Guid, string> _ports = [];
+
+
+    protected override void OnParametersSet()
+    {
+        foreach (var rule in Model.Rules)
+        {
+            _domains.TryAdd(rule.Id, Lines(rule.Domains));
+            _suffixes.TryAdd(rule.Id, Lines(rule.DomainSuffixes));
+            _cidrs.TryAdd(rule.Id, Lines(rule.DestinationCidrs));
+            _ports.TryAdd(rule.Id, Ports(rule.DestinationPorts));
+        }
+    }
+
+    private async Task AddRule()
+    {
+        var rule = new RouterRule { Name = $"Rule {Model.Rules.Count + 1}", Route = new RouterRoute() };
+        Model.Rules.Add(rule);
+        _domains[rule.Id] = string.Empty;
+        _suffixes[rule.Id] = string.Empty;
+        _cidrs[rule.Id] = string.Empty;
+        _ports[rule.Id] = string.Empty;
+
+        await Changed.InvokeAsync();
+    }
+
+    private void Move(RouterRule rule, int direction)
+    {
+        var from = Model.Rules.IndexOf(rule);
+        var to = from + direction;
+        if (from < 0 || to < 0 || to >= Model.Rules.Count) return;
+        Model.Rules.RemoveAt(from);
+        Model.Rules.Insert(to, rule);
+        Changed.InvokeAsync();
+    }
+
+    private void ConfirmDelete()
+    {
+        if (_pendingDelete is not null)
+        {
+            Model.Rules.Remove(_pendingDelete);
+            _pendingDelete = null;
+            Changed.InvokeAsync();
+        }
+    }
+
+    private Task NotifyChanged()
+    {
+        return Changed.InvokeAsync();
+    }
+
+    private static string Lines(IEnumerable<string> lines)
+    {
+        return string.Join('\n', lines);
+    }
+
+    private static string Ports(IEnumerable<RouterDestinationPortRange> ports)
+    {
+        return string.Join('\n', ports.Select(x => x.From == x.To ? x.From.ToString() : $"{x.From}-{x.To}"));
+    }
+
+    private void SetLinesAndNotify(RouterRule rule, List<string> destination, string text,
+        Dictionary<Guid, string> values)
+    {
+        values[rule.Id] = text;
+        destination.Clear();
+        destination.AddRange(text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        Changed.InvokeAsync();
+    }
+
+    private void ToggleRuleSet(List<Guid> destination, Guid id, bool selected)
+    {
+        if (selected)
+        {
+            if (!destination.Contains(id)) destination.Add(id);
+        }
+        else
+        {
+            destination.Remove(id);
+        }
+
+        Changed.InvokeAsync();
+    }
+
+    private void ToggleNetwork(RouterRule rule, RouterNetwork network, bool selected)
+    {
+        if (selected)
+        {
+            if (!rule.Networks.Contains(network)) rule.Networks.Add(network);
+        }
+        else
+        {
+            rule.Networks.Remove(network);
+        }
+
+        Changed.InvokeAsync();
+    }
+
+    private void SetPortsAndNotify(RouterRule rule, string text)
+    {
+        rule.DestinationPorts.Clear();
+        foreach (var line in text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = line.Split('-', StringSplitOptions.TrimEntries);
+            if (ushort.TryParse(parts[0], out var from) && (parts.Length == 1 || ushort.TryParse(parts[1], out _)))
+                rule.DestinationPorts.Add(new RouterDestinationPortRange { From = from, To = parts.Length == 1 ? from : ushort.Parse(parts[1]) });
+        }
+
+        Changed.InvokeAsync();
+    }
+
+}

@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
+using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Entities.Routing;
 using ShadowVPN2.Infrastructure.Configurations;
@@ -10,6 +11,7 @@ namespace ShadowVPN2.Data.SingBox;
 public sealed class RouterRuntimeService(
     IOptions<LocalConfiguration> localConfiguration,
     RouterRuntimeClient client,
+    IDocumentStore documentStore,
     ILogger<RouterRuntimeService> logger) : BackgroundService {
     private readonly ConcurrentDictionary<string, RouterSelector> health = new();
     private readonly ConcurrentDictionary<string, string> selected = new();
@@ -18,12 +20,37 @@ public sealed class RouterRuntimeService(
     private RouterConfiguration? configuration;
     private string? configurationSnapshot;
     private long generation;
-    private RouterRuntimeState state = new();
+    private RouterRuntimeState state = new() { NodeId = localConfiguration.Value.NodeId };
+    private DateTimeOffset? updatedAt;
 
     public RouterRuntimeState State {
         get {
             lock (stateLock) return state;
         }
+    }
+
+    public static string GetStateId(Guid nodeId) {
+        return $"RouterRuntimeStates/{nodeId:D}";
+    }
+
+    public async Task<RouterNodeStatus?> GetStatusAsync(Guid nodeId,
+        CancellationToken cancellationToken = default) {
+        var local = State;
+        if (local.NodeId == nodeId) {
+            DateTimeOffset? timestamp;
+            lock (stateLock) timestamp = updatedAt;
+            return new RouterNodeStatus {
+                NodeId = local.NodeId, Exits = local.Exits, Routes = local.Routes, UpdatedAt = timestamp
+            };
+        }
+
+        using var session = documentStore.OpenAsyncSession();
+        var remote = await session.LoadAsync<EntityRouterRuntimeState>(GetStateId(nodeId), cancellationToken);
+        return remote is null
+            ? null
+            : new RouterNodeStatus {
+                NodeId = remote.NodeId, Exits = remote.Exits, Routes = remote.Routes, UpdatedAt = remote.UpdatedAt
+            };
     }
 
     public void Disable() {
@@ -32,6 +59,7 @@ public sealed class RouterRuntimeService(
             compilation = null;
             configuration = null;
             configurationSnapshot = null;
+            updatedAt = null;
             health.Clear();
             selected.Clear();
             state = new RouterRuntimeState { NodeId = localConfiguration.Value.NodeId };
@@ -74,7 +102,11 @@ public sealed class RouterRuntimeService(
             snapshot = generation;
         }
 
-        if (compiled == null || config == null) return 5;
+        if (compiled == null || config == null) {
+            lock (stateLock) updatedAt = DateTimeOffset.UtcNow;
+            await PublishStateAsync(ct);
+            return 5;
+        }
 
         var probes = BuildProbePlan(compiled, config, health);
         var delays = new Dictionary<(string Url, int Timeout, string Tag), int>();
@@ -172,9 +204,29 @@ public sealed class RouterRuntimeService(
             state = new RouterRuntimeState {
                 NodeId = localConfiguration.Value.NodeId, Exits = exitStatus.Values.ToList(), Routes = routeStatus
             };
+            updatedAt = DateTimeOffset.UtcNow;
         }
 
+        await PublishStateAsync(ct);
         return config.Groups.Select(group => group.ProbeIntervalSeconds).DefaultIfEmpty(30).Min();
+    }
+
+    private async Task PublishStateAsync(CancellationToken cancellationToken) {
+        RouterRuntimeState snapshot;
+        DateTimeOffset? timestamp;
+        lock (stateLock) {
+            snapshot = state;
+            timestamp = updatedAt;
+        }
+
+        using var session = documentStore.OpenAsyncSession();
+        var entity = new EntityRouterRuntimeState {
+            Id = GetStateId(snapshot.NodeId), NodeId = snapshot.NodeId,
+            UpdatedAt = timestamp ?? DateTimeOffset.MinValue,
+            Exits = snapshot.Exits, Routes = snapshot.Routes
+        };
+        await session.StoreAsync(entity, entity.Id, cancellationToken);
+        await session.SaveChangesAsync(cancellationToken);
     }
 
     internal static async Task<int?> ProbeAsync(Func<Task<int>> probe, RouterSelector monitor,

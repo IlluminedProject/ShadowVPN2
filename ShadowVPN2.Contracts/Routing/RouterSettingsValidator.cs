@@ -73,9 +73,16 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                     set.RuleFor(x => x.Name).NotEmpty();
                     set.RuleFor(x => x.CatalogName).NotEmpty().When(x =>
                         x.Source is RouterRuleSetSource.GeoIpCatalog or RouterRuleSetSource.GeoSiteCatalog);
-                    set.RuleFor(x => x.Url).Must(url => url is null || IsHttpsUrl(url))
-                        .WithMessage("Custom rule set URLs must use HTTPS");
+                    set.RuleFor(x => x.Format).Equal(RouterRuleSetFormat.Binary).When(x =>
+                            x.Source is RouterRuleSetSource.GeoIpCatalog or RouterRuleSetSource.GeoSiteCatalog)
+                        .WithMessage("Catalog rule sets use binary .srs format");
+                    set.RuleFor(x => x.Url).Must(url => url is null || IsHttpsRuleSetUrl(url))
+                        .When(x => x.Source == RouterRuleSetSource.CustomUrl)
+                        .WithMessage("Custom rule set URLs must use HTTPS and end in .srs or .json");
                     set.RuleFor(x => x.Url).NotEmpty().When(x => x.Source == RouterRuleSetSource.CustomUrl);
+                    set.RuleFor(x => x).Must(set => set.Source != RouterRuleSetSource.CustomUrl ||
+                                                    CustomUrlMatchesFormat(set.Url, set.Format))
+                        .WithMessage("Custom rule set URL extension must match its selected format");
                 });
             RuleFor(x => x.Router.RuleSets).Must(UniqueRuleSets)
                 .WithMessage("Rule set IDs must be unique and non-empty");
@@ -168,8 +175,17 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                uri.Scheme is "http" or "https";
     }
 
-    private static bool IsHttpsUrl(string value) {
-        return Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps;
+    private static bool IsHttpsRuleSetUrl(string value) {
+        return Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+               (uri.AbsolutePath.EndsWith(".srs", StringComparison.OrdinalIgnoreCase) ||
+                uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool CustomUrlMatchesFormat(string? value, RouterRuleSetFormat format) {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return false;
+        return format == RouterRuleSetFormat.Binary
+            ? uri.AbsolutePath.EndsWith(".srs", StringComparison.OrdinalIgnoreCase)
+            : uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsAddress(string? value, AddressFamily family) {

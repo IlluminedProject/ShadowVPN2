@@ -14,7 +14,8 @@ public sealed class RouterSingBoxExtension(
     IOptions<LocalConfiguration> localConfiguration,
     SingBoxRuntimeEndpoint runtimeEndpoint,
     RouterRouteCompiler compiler,
-    RouterRuntimeService runtimeService) : ISingBoxExtension {
+    RouterRuntimeService runtimeService,
+    RouterRuleSetSynchronizer ruleSetSynchronizer) : ISingBoxExtension {
     public const string RuleSetDirectory = "/data/router/rulesets";
     private RouterCompilation? compilation;
     private string? lastConfigJson;
@@ -29,6 +30,14 @@ public sealed class RouterSingBoxExtension(
         var nodes = (await session.Advanced.LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/",
             pageSize: int.MaxValue, token: cancellationToken)).ToList();
         var router = global.Router;
+        if (router.Enabled) {
+            var requiredRuleSets = router.Rules.Where(rule => rule.Enabled)
+                .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
+                .Distinct();
+            await ruleSetSynchronizer.SynchronizeAsync(router.RuleSets, RuleSetDirectory, requiredRuleSets,
+                cancellationToken: cancellationToken);
+        }
+
         compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes,
             global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword, runtimeEndpoint.ProbePort,
             runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);

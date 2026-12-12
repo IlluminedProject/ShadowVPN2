@@ -2,13 +2,15 @@ using System.Security.Cryptography;
 using FluentValidation;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Protocols;
+using ShadowVPN2.Data.SingBox;
 using EntityRouterConfiguration = ShadowVPN2.Entities.Routing.RouterConfiguration;
 
 namespace ShadowVPN2.Data.Routing;
 
 public sealed class RouterSettingsService(
     GlobalConfigurationService globalConfigurationService,
-    RouterSettingsValidator validator) {
+    RouterSettingsValidator validator,
+    RouterRuleSetSynchronizer ruleSetSynchronizer) {
     public async Task<RouterSettingsResponse> GetAsync(CancellationToken cancellationToken = default) {
         var configuration = await globalConfigurationService.GetAsync(cancellationToken);
         return new RouterSettingsResponse {
@@ -26,6 +28,13 @@ public sealed class RouterSettingsService(
     public async Task UpdateAsync(RouterSettingsRequest request, CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(request);
         await validator.ValidateAndThrowAsync(request, cancellationToken);
+        var requiredRuleSets = request.Router.Enabled
+            ? request.Router.Rules.Where(rule => rule.Enabled)
+                .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
+                .Distinct()
+            : [];
+        await ruleSetSynchronizer.SynchronizeAsync(request.Router.RuleSets, RouterSingBoxExtension.RuleSetDirectory,
+            requiredRuleSets, cancellationToken: cancellationToken);
         await globalConfigurationService.UpdateAsync(configuration => {
             if (request.Router.Enabled) {
                 configuration.RouterSecrets.RelayUsername =

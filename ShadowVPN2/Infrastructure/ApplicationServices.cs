@@ -83,6 +83,7 @@ public static class ApplicationServices {
         builder.Services.AddScoped<INodeApplicationService, NodeApplicationService>();
         builder.Services.AddScoped<INodeUpdatesService, NodeUpdatesService>();
         builder.Services.AddScoped<IClusterApplicationService, ClusterApplicationService>();
+        builder.Services.AddScoped<IRouterApplicationService, RouterApplicationService>();
         builder.Services.AddScoped<IAdminSettingsService, AdminSettingsService>();
         builder.Services.AddScoped<IApplicationUpdateService, ApplicationUpdateService>();
         builder.Services.AddSingleton<GlobalConfigurationService>();
@@ -116,7 +117,11 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<MeshService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<MeshService>());
         builder.Services.AddSingleton<RouterRouteCompiler>();
+        builder.Services.AddHttpClient(nameof(RouterRuleSetSynchronizer))
+            .ConfigurePrimaryHttpMessageHandler(RouterRuleSetHttpHandler.Create);
+        builder.Services.AddSingleton<RouterRuleSetSynchronizer>();
         builder.Services.AddSingleton<RouterRuntimeClient>();
+
         builder.Services.AddSingleton<RouterRuntimeService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<RouterRuntimeService>());
         builder.Services.AddSingleton<ISingBoxExtension, RemoveEmptyInboundsExtension>();

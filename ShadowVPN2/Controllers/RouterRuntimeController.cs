@@ -11,11 +11,8 @@ namespace ShadowVPN2.Controllers;
 [Authorize(Policy = AppPermissions.Settings.View)]
 public sealed class RouterRuntimeController(RouterRuntimeService runtimeService) : ControllerBase {
     [HttpGet]
-    public RouterNodeStatus Get() {
-        return new RouterNodeStatus {
-            NodeId = runtimeService.State.NodeId,
-            Exits = runtimeService.State.Exits,
-            Routes = runtimeService.State.Routes
-        };
+    public Task<RouterNodeStatus?> Get([FromQuery] Guid nodeId, CancellationToken cancellationToken) {
+        return runtimeService.GetStatusAsync(nodeId == Guid.Empty ? runtimeService.State.NodeId : nodeId,
+            cancellationToken);
     }
 }
