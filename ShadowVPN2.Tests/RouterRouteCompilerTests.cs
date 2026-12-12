@@ -32,6 +32,8 @@ public sealed class RouterRouteCompilerTests {
         };
         var compiled = Compile(router, local, remote);
         compiled.Rules[0].Inbound.Should().ContainSingle().Which.Should().Be(RouterRouteCompiler.RelayInboundTag);
+        compiled.Rules.Should().ContainSingle(rule => rule.Action == "sniff");
+        compiled.Rules.Select(rule => rule.Action).ToList().IndexOf("sniff").Should().BeGreaterThan(0);
         compiled.Inbounds[0].Should().BeOfType<SocksInboundConfig>().Which.Listen.Should().Be(local.AwgMeshIp);
         var remoteOutbound = compiled.Outbounds.OfType<SocksOutboundConfig>().Should().ContainSingle().Which;
         remoteOutbound.Server.Should().Be(remote.AwgMeshIp);
@@ -95,6 +97,35 @@ public sealed class RouterRouteCompilerTests {
         };
         var compiled = Compile(router, local, remote);
         compiled.ExitOutboundTags[exitId].Should().Be(RouterRouteCompiler.LocalTag);
+    }
+
+    [Fact]
+    public void Sniff_rule_is_always_placed_after_relay_and_probe_rules() {
+        var (local, remote) = CreateNodes();
+        var exitId = Guid.NewGuid();
+        var groupId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Exits = [
+                new RouterExit { Id = exitId, Name = "remote", Target = new NodeExitTarget { NodeId = remote.NodeId } }
+            ],
+            Groups = [new RouterGroup { Id = groupId, Name = "group", ExitIds = [exitId] }],
+            Rules = [
+                new RouterRule {
+                    Id = Guid.NewGuid(), Enabled = true, Domains = ["example.test"],
+                    Route = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
+                }
+            ],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
+        };
+
+        var enabled = Compile(router, local, remote);
+        enabled.Rules[0].Inbound.Should().Contain(RouterRouteCompiler.RelayInboundTag);
+        enabled.Rules.Should().Contain(rule => rule.Inbound != null &&
+                                               rule.Inbound.Contains(RouterRouteCompiler.ProbeInboundTag));
+        var sniffIndex = enabled.Rules.Select(rule => rule.Action).ToList().IndexOf("sniff");
+        sniffIndex.Should().BeGreaterThan(0);
+        enabled.Rules[sniffIndex + 1].Action.Should().Be("route");
     }
 
     [Fact]

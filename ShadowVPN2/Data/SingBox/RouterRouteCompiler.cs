@@ -56,6 +56,8 @@ public sealed class RouterRouteCompiler {
             });
         }
 
+        rules.Add(new SingBoxRouteRule { Action = "sniff" });
+
         foreach (var rule in router.Rules.Where(rule => rule.Enabled)) {
             var selectorTag = BuildRouteTarget(rule.Route, $"router-rule-{rule.Id:N}", rule.Id);
             var compiledRule = BuildRule(rule, selectorTag);
