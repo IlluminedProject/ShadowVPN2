@@ -4,6 +4,8 @@ public sealed class RouterRule {
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = string.Empty;
     public bool Enabled { get; set; }
+    public RouterRuleNodeScope NodeScope { get; set; } = RouterRuleNodeScope.All;
+    public List<Guid> NodeIds { get; set; } = [];
     public List<string> Domains { get; set; } = [];
     public List<string> DomainSuffixes { get; set; } = [];
     public List<string> DestinationCidrs { get; set; } = [];

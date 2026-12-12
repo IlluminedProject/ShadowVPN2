@@ -29,15 +29,35 @@ public sealed class RouterRouteCompiler {
             throw new InvalidOperationException("Router relay credentials are missing");
         outbounds.Add(new DirectOutboundConfig { Tag = LocalTag });
         outbounds.Add(new BlockOutboundConfig { Tag = BlockTag });
-        var localInterface = interfaceForAddress(localNode.AwgMeshIp);
-        if (nodes.Count > 1 && string.IsNullOrWhiteSpace(localInterface))
-            throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
         var relayInbound = new SocksInboundConfig {
             Tag = RelayInboundTag, Listen = localNode.AwgMeshIp, ListenPort = router.RelayPort,
             Users = [new SocksUserConfig { Username = relayUsername, Password = relayPassword }]
         };
+        var localInterface = interfaceForAddress(localNode.AwgMeshIp);
+        if (nodes.Count > 1 && string.IsNullOrWhiteSpace(localInterface))
+            throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
 
-        foreach (var exit in router.Exits) AddExit(exit);
+        var applicableRules = router.Rules.Where(rule => rule.Enabled && IsRuleApplicable(rule, localNodeId)).ToList();
+        var effectiveDefault = router.NodeDefaultRoutes.FirstOrDefault(item => item.NodeId == localNodeId)?.Route
+                               ?? router.DefaultRoute;
+        var compiledUserRules = new List<SingBoxRouteRule>(applicableRules.Count);
+        foreach (var rule in applicableRules) {
+            var selectorTag = BuildRouteTarget(rule.Route, $"router-rule-{rule.Id:N}", rule.Id);
+            var compiledRule = BuildRule(rule, selectorTag);
+            var setTags = RuleSetTags(rule).ToList();
+            compiledRule.RuleSet = setTags.Count == 0 ? null : setTags;
+            compiledUserRules.Add(compiledRule);
+        }
+
+        var defaultTag = effectiveDefault.Kind switch {
+            RouterRouteKind.Local => LocalTag,
+            RouterRouteKind.Block => BlockTag,
+            _ => BuildRouteTarget(effectiveDefault, "router-default", null)
+        };
+
+        var usedRuleSetIds = applicableRules
+            .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
+            .ToHashSet();
         rules.Add(new SingBoxRouteRule { Inbound = [RelayInboundTag], Action = "route", Outbound = LocalTag });
         var probeTags = exitTags.Values
             .Where(tag => tag != LocalTag && tag != BlockTag)
@@ -57,35 +77,20 @@ public sealed class RouterRouteCompiler {
         }
 
         rules.Add(new SingBoxRouteRule { Action = "sniff" });
-
-        foreach (var rule in router.Rules.Where(rule => rule.Enabled)) {
-            var selectorTag = BuildRouteTarget(rule.Route, $"router-rule-{rule.Id:N}", rule.Id);
-            var compiledRule = BuildRule(rule, selectorTag);
-            var setTags = RuleSetTags(rule).ToList();
-            compiledRule.RuleSet = setTags.Count == 0 ? null : setTags;
-            rules.Add(compiledRule);
-        }
-
-        var defaultTag = router.DefaultRoute.Kind switch {
-            RouterRouteKind.Local => LocalTag,
-            RouterRouteKind.Block => BlockTag,
-            _ => BuildRouteTarget(router.DefaultRoute, "router-default", null)
-        };
+        rules.AddRange(compiledUserRules);
 
         var ruleSets = new List<SingBoxRuleSetConfig>();
-        foreach (var ruleSet in router.RuleSets) {
+        foreach (var ruleSet in router.RuleSets.Where(ruleSet => usedRuleSetIds.Contains(ruleSet.Id))) {
             var path = Path.Combine(ruleSetDirectory, ruleSet.Id.ToString("N") +
                                                       (ruleSet.Format == RouterRuleSetFormat.Binary
                                                           ? ".srs"
                                                           : ".json"));
-            if (RuleSetIsUsed(router, ruleSet.Id) && !File.Exists(path))
+            if (!File.Exists(path))
                 throw new FileNotFoundException($"Router rule-set file is missing: {ruleSet.Name}", path);
-            if (File.Exists(path)) {
-                ruleSets.Add(new SingBoxRuleSetConfig {
-                    Tag = $"router-ruleset-{ruleSet.Id:N}",
-                    Format = ruleSet.Format == RouterRuleSetFormat.Binary ? "binary" : "source", Path = path
-                });
-            }
+            ruleSets.Add(new SingBoxRuleSetConfig {
+                Tag = $"router-ruleset-{ruleSet.Id:N}",
+                Format = ruleSet.Format == RouterRuleSetFormat.Binary ? "binary" : "source", Path = path
+            });
         }
 
         return new RouterCompilation(outbounds, rules,
@@ -110,7 +115,7 @@ public sealed class RouterRouteCompiler {
                 if (node.NodeId == localNodeId) tag = LocalTag;
                 else {
                     tag = $"router-exit-{exit.Id:N}";
-                    var bindInterface = interfaceForAddress(localNode.AwgMeshIp);
+                    var bindInterface = localInterface ?? interfaceForAddress(localNode.AwgMeshIp);
                     if (string.IsNullOrWhiteSpace(bindInterface))
                         throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
                     if (outbounds.All(item => item.Tag != tag)) {
@@ -205,8 +210,12 @@ public sealed class RouterRouteCompiler {
             .Select(id => $"router-ruleset-{id:N}");
     }
 
-    private static bool RuleSetIsUsed(RouterConfiguration router, Guid id) {
-        return router.Rules.Any(rule => rule.Enabled && rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds)
-            .Concat(rule.CustomRuleSetIds).Contains(id));
+    internal static bool IsRuleApplicable(RouterRule rule, Guid localNodeId) {
+        return rule.NodeScope switch {
+            RouterRuleNodeScope.All => true,
+            RouterRuleNodeScope.Include => rule.NodeIds.Contains(localNodeId),
+            RouterRuleNodeScope.Exclude => !rule.NodeIds.Contains(localNodeId),
+            _ => false
+        };
     }
 }

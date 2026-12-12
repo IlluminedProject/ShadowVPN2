@@ -29,6 +29,13 @@
         }
         else
         {
+            @if (_resetRequested)
+            {
+                <ConfirmDialog Title="Reset router changes"
+                               Message="Discard all unsaved router changes and restore the last loaded or saved settings?"
+                               ConfirmText="Reset changes" OnConfirm="ResetChanges"
+                               OnCancel="() => _resetRequested = false"/>
+            }
             <EditForm EditContext="_editContext" OnValidSubmit="SaveAsync" class="settings-frame">
                 <Blazilla.FluentValidator Validator="_validator"/>
                 <ValidationSummary/>
@@ -84,7 +91,7 @@
                         @switch (_tab)
                         {
                             case RouterTab.Rules:
-                                <RouterRulesTab Model="_request.Router" Changed="MarkDirty"/>
+                                <RouterRulesTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
                                 break;
                             case RouterTab.Exits:
                                 <RouterExitsAndGroupsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
@@ -102,6 +109,12 @@
                     }
 
                     <div class="form-actions">
+                        @if (_editorState.IsDirty)
+                        {
+                            <button class="btn btn-outline-danger" type="button" disabled="@_saving"
+                                    @onclick="() => _resetRequested = true">Reset changes
+                            </button>
+                        }
                         <button class="btn btn-primary" type="submit" disabled="@_saving">
                             @(_saving ? "Saving…" : "Save settings")
                         </button>
@@ -125,6 +138,7 @@
     private bool _loading = true;
     private bool _loaded;
     private bool _saving;
+    private bool _resetRequested;
     private string? _error;
     private string? _message;
     private RouterTab _tab;
@@ -142,7 +156,7 @@
             _nodes = await nodesTask;
             _editContext = new EditContext(_request);
             _editContext.OnFieldChanged += OnFieldChanged;
-            _editorState.MarkClean();
+            _editorState.MarkClean(_request.Router);
             _loaded = true;
         }
         catch (ApplicationServiceException ex)
@@ -164,7 +178,7 @@
         try
         {
             await RouterApi.SaveSettingsAsync(_request);
-            _editorState.MarkClean();
+            _editorState.MarkClean(_request.Router);
             _message = "Router settings saved.";
         }
         catch (ApplicationServiceException ex)
@@ -186,6 +200,18 @@
     private void MarkDirty()
     {
         _editorState.MarkDirty();
+    }
+
+    private void ResetChanges()
+    {
+        _resetRequested = false;
+        if (_editContext is not null)
+            _editContext.OnFieldChanged -= OnFieldChanged;
+        _request = new RouterSettingsRequest { Router = _editorState.Reset() };
+        _editContext = new EditContext(_request);
+        _editContext.OnFieldChanged += OnFieldChanged;
+        _error = null;
+        _message = null;
     }
 
     private string TabClass(RouterTab tab)

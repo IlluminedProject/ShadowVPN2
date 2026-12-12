@@ -129,6 +129,107 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
+    public void Compiles_only_rules_applicable_to_each_node() {
+        var (local, remote) = CreateNodes();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Rules = [
+                new RouterRule {
+                    Id = Guid.NewGuid(), Enabled = true, Domains = ["a.test"],
+                    NodeScope = RouterRuleNodeScope.Include, NodeIds = [local.NodeId],
+                    Route = new RouterRoute { Kind = RouterRouteKind.Local }
+                },
+                new RouterRule {
+                    Id = Guid.NewGuid(), Enabled = true, Domains = ["b.test"],
+                    NodeScope = RouterRuleNodeScope.Exclude, NodeIds = [local.NodeId],
+                    Route = new RouterRoute { Kind = RouterRouteKind.Block }
+                }
+            ],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local }
+        };
+
+        var compiledA = Compile(router, local, remote);
+        var compiledB = Compile(router, remote, local);
+        compiledA.Rules.Any(rule => rule.Domain?.Contains("a.test") == true).Should().BeTrue();
+        compiledA.Rules.Any(rule => rule.Domain?.Contains("b.test") == true).Should().BeFalse();
+        compiledB.Rules.Any(rule => rule.Domain?.Contains("a.test") == true).Should().BeFalse();
+        compiledB.Rules.Any(rule => rule.Domain?.Contains("b.test") == true).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Node_default_route_overrides_only_its_target_node() {
+        var (local, remote) = CreateNodes();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local },
+            NodeDefaultRoutes = [
+                new RouterNodeDefaultRoute {
+                    NodeId = local.NodeId, Route = new RouterRoute { Kind = RouterRouteKind.Block }
+                }
+            ]
+        };
+
+        var compiledA = Compile(router, local, remote);
+        var compiledB = Compile(router, remote, local);
+        compiledA.Final.Should().Be(RouterRouteCompiler.BlockTag);
+        compiledB.Final.Should().Be(RouterRouteCompiler.LocalTag);
+    }
+
+    [Fact]
+    public async Task Local_default_without_rules_omits_unused_local_direct_exit_and_probe_inbound() {
+        var (local, remote) = CreateNodes();
+        var exitId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Exits = [
+                new RouterExit {
+                    Id = exitId, Name = "local-direct", Target = new LocalDirectExitTarget { RoutingMark = 77 }
+                }
+            ],
+            Rules = [
+                new RouterRule {
+                    Enabled = true, Domains = ["a.test"], NodeScope = RouterRuleNodeScope.Include,
+                    NodeIds = [local.NodeId], Route = new RouterRoute { Kind = RouterRouteKind.Exit, TargetId = exitId }
+                }
+            ],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local }
+        };
+        var compiledA = Compile(router, local, remote);
+        compiledA.Outbounds.OfType<DirectOutboundConfig>().Should()
+            .Contain(outbound => outbound.RoutingMark == 77);
+
+        var compiledB = Compile(router, remote, local);
+        compiledB.Inbounds.Should().ContainSingle().Which.Tag.Should().Be(RouterRouteCompiler.RelayInboundTag);
+        compiledB.Outbounds.OfType<DirectOutboundConfig>().Should()
+            .NotContain(outbound => outbound.RoutingMark == 77);
+        compiledB.Final.Should().Be(RouterRouteCompiler.LocalTag);
+        await CheckConfigAsync(compiledB, true);
+    }
+
+    [Fact]
+    public void Missing_rule_set_fails_only_on_nodes_where_its_rule_applies() {
+        var (local, remote) = CreateNodes();
+        var ruleSetId = Guid.NewGuid();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Rules = [
+                new RouterRule {
+                    Enabled = true, Domains = ["a.test"], NodeScope = RouterRuleNodeScope.Include,
+                    NodeIds = [local.NodeId], CustomRuleSetIds = [ruleSetId],
+                    Route = new RouterRoute { Kind = RouterRouteKind.Local }
+                }
+            ],
+            RuleSets = [new RouterRuleSet { Id = ruleSetId, Name = "node A set" }],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local }
+        };
+
+        var compileA = () => Compile(router, local, remote);
+        var compileB = () => Compile(router, remote, local);
+        compileA.Should().Throw<FileNotFoundException>();
+        compileB.Should().NotThrow();
+    }
+
+    [Fact]
     public void Disabled_router_compilation_leaves_config_to_keep_clash_api() {
         var (local, remote) = CreateNodes();
         var compiled = Compile(new RouterConfiguration(), local, remote);

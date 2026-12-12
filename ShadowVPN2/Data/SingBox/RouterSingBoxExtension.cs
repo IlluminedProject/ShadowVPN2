@@ -31,7 +31,9 @@ public sealed class RouterSingBoxExtension(
             pageSize: int.MaxValue, token: cancellationToken)).ToList();
         var router = global.Router;
         if (router.Enabled) {
-            var requiredRuleSets = router.Rules.Where(rule => rule.Enabled)
+            var localNodeId = localConfiguration.Value.NodeId;
+            var requiredRuleSets = router.Rules
+                .Where(rule => rule.Enabled && RouterRouteCompiler.IsRuleApplicable(rule, localNodeId))
                 .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
                 .Distinct();
             await ruleSetSynchronizer.SynchronizeAsync(router.RuleSets, RuleSetDirectory, requiredRuleSets,

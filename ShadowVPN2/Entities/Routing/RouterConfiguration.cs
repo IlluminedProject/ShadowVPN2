@@ -10,5 +10,6 @@ public sealed class RouterConfiguration {
     public List<RouterGroup> Groups { get; set; } = [];
     public List<RouterRule> Rules { get; set; } = [];
     public List<RouterRuleSet> RuleSets { get; set; } = [];
+    public List<RouterNodeDefaultRoute> NodeDefaultRoutes { get; set; } = [];
     public RouterRoute DefaultRoute { get; set; } = new();
 }

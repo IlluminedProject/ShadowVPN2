@@ -114,7 +114,7 @@
                     @foreach (var item in _status.Routes)
                     {
                         <tr @key="item.RuleId">
-                            <td>@(item.RuleId.HasValue ? RuleName(item.RuleId.Value) : "Default route")</td>
+                            <td>@(item.RuleId.HasValue ? RuleName(item.RuleId.Value) : DefaultRouteName())</td>
                             <td><code>@item.SelectedOutbound</code></td>
                             <td>@(item.FallbackActive ? "Active" : "No")</td>
                         </tr>
@@ -215,6 +215,13 @@
     private string RuleName(Guid ruleId)
     {
         return Model.Rules.FirstOrDefault(rule => rule.Id == ruleId)?.Name ?? ruleId.ToString();
+    }
+
+    private string DefaultRouteName()
+    {
+        return _selectedNodeId.HasValue && Model.NodeDefaultRoutes.Any(route => route.NodeId == _selectedNodeId.Value)
+                ? "Default route (Node override)"
+                : "Default route (Cluster default)";
     }
 
     public void Dispose()

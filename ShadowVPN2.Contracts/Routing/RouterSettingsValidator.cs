@@ -46,6 +46,14 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleForEach(x => x.Router.Rules).NotNull().WithMessage("Rule entries cannot be null").ChildRules(rule => {
                 rule.RuleFor(x => x.Id).NotEmpty();
                 rule.RuleFor(x => x.Name).NotEmpty();
+                rule.RuleFor(x => x.NodeScope).IsInEnum().WithMessage("Rule node scope is invalid");
+                rule.RuleFor(x => x.NodeIds).Must((item, ids) => item.NodeScope switch {
+                    RouterRuleNodeScope.All => ids is null || ids.Count == 0,
+                    RouterRuleNodeScope.Include or RouterRuleNodeScope.Exclude => ids is { Count: > 0 } &&
+                        ids.All(id => id != Guid.Empty) && ids.Distinct().Count() == ids.Count,
+                    _ => false
+                }).WithMessage(
+                    "Rule node scope requires an empty node list for All or unique non-empty node IDs for Include/Exclude");
                 rule.RuleFor(x => x.Domains).NotNull();
                 rule.RuleFor(x => x.DomainSuffixes).NotNull();
                 rule.RuleFor(x => x.DestinationCidrs).NotNull()
@@ -86,6 +94,28 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                 });
             RuleFor(x => x.Router.RuleSets).Must(UniqueRuleSets)
                 .WithMessage("Rule set IDs must be unique and non-empty");
+            RuleFor(x => x.Router.NodeDefaultRoutes).NotNull()
+                .WithMessage("Node default routes collection is required");
+            RuleForEach(x => x.Router.NodeDefaultRoutes).NotNull()
+                .WithMessage("Node default route entries cannot be null")
+                .ChildRules(item => {
+                    item.RuleFor(x => x.NodeId).NotEmpty();
+                    item.RuleFor(x => x.Route).NotNull().WithMessage("Node default route is required")
+                        .SetValidator(new RouterRouteValidator());
+                });
+            RuleFor(x => x.Router.NodeDefaultRoutes).Must(items => items is not null &&
+                                                                   items.All(item =>
+                                                                       item is not null && item.NodeId != Guid.Empty) &&
+                                                                   items.Where(item => item is not null)
+                                                                       .Select(item => item.NodeId).Distinct()
+                                                                       .Count() == items.Count)
+                .WithMessage("Node default routes require unique non-empty node IDs");
+            RuleFor(x => x.Router.NodeDefaultRoutes).Must((request, items) => items is not null &&
+                                                                              items.All(item =>
+                                                                                  item is not null &&
+                                                                                  RouteResolves(request.Router,
+                                                                                      item.Route)))
+                .WithMessage("Node default route targets and backup groups must refer to configured exits or groups");
             RuleFor(x => x.Router.Groups).Must((request, groups) => groups is not null && groups.All(group =>
                     group is not null && group.ExitIds is not null && group.ExitIds.All(id =>
                         request.Router.Exits is not null &&

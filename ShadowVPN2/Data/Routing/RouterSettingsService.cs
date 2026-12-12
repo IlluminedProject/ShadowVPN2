@@ -21,6 +21,7 @@ public sealed class RouterSettingsService(
             Groups = configuration.Router.Groups,
             Rules = configuration.Router.Rules,
             RuleSets = configuration.Router.RuleSets,
+            NodeDefaultRoutes = configuration.Router.NodeDefaultRoutes,
             DefaultRoute = configuration.Router.DefaultRoute
         };
     }
@@ -55,6 +56,7 @@ public sealed class RouterSettingsService(
                 Groups = request.Router.Groups,
                 Rules = request.Router.Rules,
                 RuleSets = request.Router.RuleSets,
+                NodeDefaultRoutes = request.Router.NodeDefaultRoutes,
                 DefaultRoute = request.Router.DefaultRoute
             };
             GlobalConfigurationValidator.Validate(configuration);

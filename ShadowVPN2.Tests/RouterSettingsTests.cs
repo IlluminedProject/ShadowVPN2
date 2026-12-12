@@ -79,6 +79,54 @@ public sealed class RouterSettingsTests {
     }
 
     [Fact]
+    public void Validation_checks_rule_node_scopes_and_node_default_routes() {
+        var validator = new RouterSettingsValidator();
+        var nodeId = Guid.NewGuid();
+        var validRule = new RouterRule {
+            Name = "scoped", Enabled = true, Domains = ["example.org"],
+            NodeScope = RouterRuleNodeScope.Include, NodeIds = [nodeId]
+        };
+        var request = new RouterSettingsRequest { Router = new RouterSettingsDto { Rules = [validRule] } };
+        validator.Validate(request).IsValid.Should().BeTrue();
+
+        validRule.NodeScope = RouterRuleNodeScope.All;
+        validRule.NodeIds = [nodeId];
+        validator.Validate(request).IsValid.Should().BeFalse();
+        validRule.NodeIds = [];
+        validRule.NodeScope = RouterRuleNodeScope.Include;
+        validator.Validate(request).IsValid.Should().BeFalse();
+        validRule.NodeIds = [nodeId, nodeId];
+        validator.Validate(request).IsValid.Should().BeFalse();
+        validRule.NodeIds = [Guid.Empty];
+        validator.Validate(request).IsValid.Should().BeFalse();
+        validRule.NodeScope = (RouterRuleNodeScope)42;
+        validRule.NodeIds = [];
+        validator.Validate(request).IsValid.Should().BeFalse();
+
+        validRule.NodeScope = RouterRuleNodeScope.All;
+        request.Router.NodeDefaultRoutes = [
+            new RouterNodeDefaultRoute {
+                NodeId = nodeId, Route = new RouterRoute { Kind = RouterRouteKind.Local }
+            }
+        ];
+        validator.Validate(request).IsValid.Should().BeTrue();
+        request.Router.NodeDefaultRoutes.Add(new RouterNodeDefaultRoute {
+            NodeId = nodeId, Route = new RouterRoute { Kind = RouterRouteKind.Block }
+        });
+        validator.Validate(request).IsValid.Should().BeFalse();
+        request.Router.NodeDefaultRoutes = [
+            new RouterNodeDefaultRoute {
+                NodeId = Guid.Empty, Route = new RouterRoute { Kind = RouterRouteKind.Local }
+            }
+        ];
+        validator.Validate(request).IsValid.Should().BeFalse();
+        request.Router.NodeDefaultRoutes = [null!];
+        validator.Validate(request).IsValid.Should().BeFalse();
+        request.Router.NodeDefaultRoutes = null!;
+        validator.Validate(request).IsValid.Should().BeFalse();
+    }
+
+    [Fact]
     public void Validation_rejects_null_router_settings() {
         new RouterSettingsValidator().Validate(new RouterSettingsRequest { Router = null! }).IsValid.Should().BeFalse();
     }
@@ -109,6 +157,44 @@ public sealed class RouterSettingsTests {
             await readSession.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
         loaded!.Router.Exits[0].Target.Should().BeOfType<NodeExitTarget>().Which.NodeId.Should().Be(expectedNodeId);
         loaded.Router.Exits[1].Target.Should().BeOfType<LocalDirectExitTarget>().Which.RoutingMark.Should().Be(23);
+    }
+
+    [RavenServerFact]
+    public async Task Router_settings_round_trip_per_node_fields_in_raven_and_default_old_documents() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var store = await fixture.CreateStoreAsync();
+        var nodeId = Guid.NewGuid();
+        var route = new RouterRoute { Kind = RouterRouteKind.Local };
+        using (var session = store.OpenAsyncSession()) {
+            await session.StoreAsync(new EntityGlobalConfiguration {
+                Router = new RouterConfiguration {
+                    Rules = [
+                        new RouterRule {
+                            Name = "scoped", NodeScope = RouterRuleNodeScope.Exclude, NodeIds = [nodeId],
+                            Domains = ["example.org"], Route = route
+                        }
+                    ],
+                    NodeDefaultRoutes = [new RouterNodeDefaultRoute { NodeId = nodeId, Route = route }]
+                }
+            });
+            await session.SaveChangesAsync();
+        }
+
+        using var readSession = store.OpenAsyncSession();
+        var loaded =
+            await readSession.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
+        loaded!.Router.Rules[0].NodeScope.Should().Be(RouterRuleNodeScope.Exclude);
+        loaded.Router.Rules[0].NodeIds.Should().Equal(nodeId);
+        loaded.Router.NodeDefaultRoutes.Should().ContainSingle().Which.NodeId.Should().Be(nodeId);
+        loaded.Router.NodeDefaultRoutes[0].Route.Kind.Should().Be(RouterRouteKind.Local);
+
+        var oldDocument = JsonSerializer.Deserialize<EntityGlobalConfiguration>("""
+            {"Router":{"Rules":[{"Id":"00000000-0000-0000-0000-000000000001","Name":"old","Enabled":false,"Route":{"Kind":0}}]}}
+            """)!;
+        oldDocument.Router.Rules[0].NodeScope.Should().Be(RouterRuleNodeScope.All);
+        oldDocument.Router.Rules[0].NodeIds.Should().BeEmpty();
+        oldDocument.Router.NodeDefaultRoutes.Should().BeEmpty();
     }
 
     [RavenServerFact]

@@ -8,30 +8,50 @@
         <button type="button" class="btn btn-outline-primary" @onclick="AddRule">Add rule</button>
     </div>
 
-    @if (Model.Rules.Count == 0)
+    <div class="field mb-3">
+        <label class="form-label" for="router-rules-node-context">Rule context</label>
+        <InputSelect id="router-rules-node-context" class="form-select" TValue="Guid?" @bind-Value="_selectedNodeId"
+                     @bind-Value:after="ContextChanged">
+            <option value="">All rules (cluster)</option>
+            @foreach (var node in Nodes)
+            {
+                <option value="@node.NodeId">@node.Name</option>
+            }
+        </InputSelect>
+    </div>
+
+    @if (ScopedRules.Count == 0)
     {
-        <p class="text-body-secondary">No routing rules. The default route handles all traffic.</p>
+        <p class="text-body-secondary">No applicable routing rules. The default route handles all traffic.</p>
     }
-    @foreach (var rule in Model.Rules.ToArray())
+    @foreach (var rule in ScopedRules)
     {
         var index = Model.Rules.IndexOf(rule);
         <section class="settings-item" @key="rule.Id">
             <header class="settings-item-header d-flex flex-wrap gap-2 align-items-center">
+                <span class="badge text-bg-secondary">@ScopeLabel(rule)</span>
                 <div class="form-check form-switch me-auto">
                     <InputCheckbox id="@($"rule-{rule.Id}-enabled")" class="form-check-input" @bind-Value="rule.Enabled"
                                    @bind-Value:after="NotifyChanged"/>
                     <label class="form-check-label" for="@($"rule-{rule.Id}-enabled")">Enabled</label>
                 </div>
-                <button type="button" class="btn btn-sm btn-outline-secondary" title="Move up" disabled="@(index == 0)"
+                <button type="button" class="btn btn-sm btn-outline-secondary" title="Move up"
+                        disabled="@(_selectedNodeId.HasValue || index == 0)"
                         @onclick="() => Move(rule, -1)">↑
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-secondary" title="Move down"
-                        disabled="@(index == Model.Rules.Count - 1)" @onclick="() => Move(rule, 1)">↓
+                        disabled="@(_selectedNodeId.HasValue || index == Model.Rules.Count - 1)"
+                        @onclick="() => Move(rule, 1)">↓
                 </button>
                 <button type="button" class="btn btn-sm btn-outline-danger" @onclick="() => _pendingDelete = rule">
                     Delete
                 </button>
             </header>
+            @if (_selectedNodeId.HasValue)
+            {
+                <p class="form-text">Ordering is managed in All rules (cluster). This node view only shows applicable
+                    rules.</p>
+            }
             <div class="settings-item-body">
                 <div class="row g-3">
                     <div class="col-md-6 field">
@@ -39,6 +59,32 @@
                         <InputText id="@($"rule-{rule.Id}-name")" class="form-control" @bind-Value="rule.Name"
                                    @bind-Value:after="NotifyChanged"/>
                         <ValidationMessage For="() => rule.Name"/>
+                    </div>
+                    <div class="col-md-6 field">
+                        <label class="form-label" for="@($"rule-{rule.Id}-scope")">Applies to</label>
+                        <InputSelect id="@($"rule-{rule.Id}-scope")" class="form-select" @bind-Value="rule.NodeScope"
+                                     @bind-Value:after="() => ScopeChanged(rule)">
+                            <option value="@RouterRuleNodeScope.All">All nodes</option>
+                            <option value="@RouterRuleNodeScope.Include">Include selected nodes</option>
+                            <option value="@RouterRuleNodeScope.Exclude">Exclude selected nodes</option>
+                        </InputSelect>
+                        @if (rule.NodeScope != RouterRuleNodeScope.All)
+                        {
+                            <fieldset class="mt-2">
+                                <legend class="form-label">Nodes</legend>
+                                @foreach (var node in Nodes)
+                                {
+                                    <div class="form-check" @key="node.NodeId">
+                                        <input id="@($"rule-{rule.Id}-node-{node.NodeId}")" class="form-check-input"
+                                               type="checkbox"
+                                               checked="@rule.NodeIds.Contains(node.NodeId)"
+                                               @onchange="e => ToggleNode(rule, node.NodeId, e.Value is true)"/>
+                                        <label class="form-check-label"
+                                               for="@($"rule-{rule.Id}-node-{node.NodeId}")">@node.Name</label>
+                                    </div>
+                                }
+                            </fieldset>
+                        }
                     </div>
                     <div class="col-md-6 field">
                         <label class="form-label" for="@($"rule-{rule.Id}-domains")">Domains (one per line)</label>
@@ -136,10 +182,89 @@
         </section>
     }
 
-    <RouterRouteEditor Route="Model.DefaultRoute" Exits="Model.Exits" Groups="Model.Groups" Changed="NotifyChanged"
-                       Label="Default route"/>
+    @if (_selectedNodeId is null)
+    {
+        <section class="mt-4" aria-label="Node default route overrides">
+            <div class="d-flex flex-wrap gap-2 align-items-end justify-content-between mb-3">
+                <h2 class="h4 mb-0">Node default route overrides</h2>
+                <div class="d-flex flex-wrap gap-2 align-items-end">
+                    <div class="field">
+                        <label class="form-label" for="router-add-override-node">Add override for node</label>
+                        <InputSelect id="router-add-override-node" class="form-select" TValue="Guid?"
+                                     @bind-Value="_nodeToOverride">
+                            <option value="">Select node</option>
+                            @foreach (var node in AvailableOverrideNodes)
+                            {
+                                <option value="@node.NodeId">@node.Name</option>
+                            }
+                        </InputSelect>
+                    </div>
+                    <button class="btn btn-outline-primary" type="button" disabled="@(!_nodeToOverride.HasValue)"
+                            @onclick="AddOverride">Add node override
+                    </button>
+                </div>
+            </div>
+            @if (Model.NodeDefaultRoutes.Count == 0)
+            {
+                <p class="text-body-secondary">No node default route overrides.</p>
+            }
+            @foreach (var item in Model.NodeDefaultRoutes.ToArray())
+            {
+                <section @key="item.NodeId">
+                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                        <h3 class="h5 mb-0 me-auto">@NodeName(item.NodeId)</h3>
+                        <button class="btn btn-sm btn-outline-danger" type="button"
+                                @onclick="() => _pendingOverrideDelete = item">Delete override
+                        </button>
+                    </div>
+                    <RouterRouteEditor Route="item.Route" Exits="Model.Exits" Groups="Model.Groups"
+                                       Changed="NotifyChanged"
+                                       Label="Default route override"/>
+                </section>
+            }
+        </section>
+    }
+    else
+    {
+        var nodeRoute = Model.NodeDefaultRoutes.FirstOrDefault(item => item.NodeId == _selectedNodeId.Value);
+        <section class="mt-4" aria-label="Node default route">
+            <h2 class="h4">Default route for @NodeName(_selectedNodeId.Value)</h2>
+            @if (nodeRoute is null)
+            {
+                <div class="settings-item">
+                    <div class="settings-item-body d-flex flex-wrap gap-2 align-items-center justify-content-between">
+                        <p class="mb-0">Inherited from cluster default.</p>
+                        <button class="btn btn-outline-primary" type="button" @onclick="AddSelectedOverride">Override
+                        </button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <RouterRouteEditor Route="nodeRoute.Route" Exits="Model.Exits" Groups="Model.Groups"
+                                   Changed="NotifyChanged"
+                                   Label="Node default route override"/>
+                <button class="btn btn-outline-danger mt-2" type="button"
+                        @onclick="() => _pendingOverrideDelete = nodeRoute">Reset to cluster default
+                </button>
+            }
+        </section>
+    }
+
+    @if (_selectedNodeId is null)
+    {
+        <RouterRouteEditor Route="Model.DefaultRoute" Exits="Model.Exits" Groups="Model.Groups" Changed="NotifyChanged"
+                           Label="Default route (Cluster fallback)"/>
+    }
 </section>
 
+@if (_pendingOverrideDelete is not null)
+{
+    <ConfirmDialog Title="Remove node route override"
+                   Message="Remove this node's default route override and use the cluster default? This change takes effect when you save settings."
+                   ConfirmText="Remove override" OnConfirm="ConfirmDeleteOverride"
+                   OnCancel="() => _pendingOverrideDelete = null"/>
+}
 @if (_pendingDelete is not null)
 {
     <ConfirmDialog Title="Delete router rule"
@@ -149,8 +274,18 @@
 
 @code {
     [Parameter][EditorRequired] public RouterSettingsDto Model { get; set; } = new();
+    [Parameter] [EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
     private RouterRule? _pendingDelete;
+    private RouterNodeDefaultRoute? _pendingOverrideDelete;
+    private Guid? _selectedNodeId;
+    private Guid? _nodeToOverride;
+
+    private IReadOnlyList<RouterRule> ScopedRules => _selectedNodeId is null
+            ? Model.Rules
+            : Model.Rules.Where(rule => AppliesToNode(rule, _selectedNodeId.Value)).ToArray();
+
+    private IEnumerable<NodeResponse> AvailableOverrideNodes => Nodes.Where(node => Model.NodeDefaultRoutes.All(item => item.NodeId != node.NodeId));
     private readonly Dictionary<Guid, string> _domains = [];
     private readonly Dictionary<Guid, string> _suffixes = [];
     private readonly Dictionary<Guid, string> _cidrs = [];
@@ -171,6 +306,11 @@
     private async Task AddRule()
     {
         var rule = new RouterRule { Name = $"Rule {Model.Rules.Count + 1}", Route = new RouterRoute() };
+        if (_selectedNodeId.HasValue)
+        {
+            rule.NodeScope = RouterRuleNodeScope.Include;
+            rule.NodeIds.Add(_selectedNodeId.Value);
+        }
         Model.Rules.Add(rule);
         _domains[rule.Id] = string.Empty;
         _suffixes[rule.Id] = string.Empty;
@@ -180,24 +320,102 @@
         await Changed.InvokeAsync();
     }
 
-    private void Move(RouterRule rule, int direction)
+    private async Task Move(RouterRule rule, int direction)
     {
         var from = Model.Rules.IndexOf(rule);
         var to = from + direction;
         if (from < 0 || to < 0 || to >= Model.Rules.Count) return;
         Model.Rules.RemoveAt(from);
         Model.Rules.Insert(to, rule);
-        Changed.InvokeAsync();
+        await Changed.InvokeAsync();
     }
 
-    private void ConfirmDelete()
+    private async Task ConfirmDelete()
     {
         if (_pendingDelete is not null)
         {
             Model.Rules.Remove(_pendingDelete);
             _pendingDelete = null;
-            Changed.InvokeAsync();
+            await Changed.InvokeAsync();
         }
+    }
+
+    private Task ContextChanged()
+    {
+        if (_nodeToOverride.HasValue && Model.NodeDefaultRoutes.Any(item => item.NodeId == _nodeToOverride.Value))
+            _nodeToOverride = null;
+        return Task.CompletedTask;
+    }
+
+    private static bool AppliesToNode(RouterRule rule, Guid nodeId)
+    {
+        return rule.NodeScope switch
+        {
+            RouterRuleNodeScope.All => true,
+            RouterRuleNodeScope.Include => rule.NodeIds.Contains(nodeId),
+            RouterRuleNodeScope.Exclude => !rule.NodeIds.Contains(nodeId),
+            _ => false
+        };
+    }
+
+    private string ScopeLabel(RouterRule rule)
+    {
+        return rule.NodeScope switch
+        {
+            RouterRuleNodeScope.All => "All nodes",
+            RouterRuleNodeScope.Include => $"Only: {string.Join(", ", rule.NodeIds.Select(NodeName))}",
+            RouterRuleNodeScope.Exclude => $"Except: {string.Join(", ", rule.NodeIds.Select(NodeName))}",
+            _ => string.Empty
+        };
+    }
+
+    private string NodeName(Guid nodeId)
+    {
+        return Nodes.FirstOrDefault(node => node.NodeId == nodeId)?.Name ?? nodeId.ToString();
+    }
+
+    private async Task ScopeChanged(RouterRule rule)
+    {
+        if (rule.NodeScope == RouterRuleNodeScope.All)
+            rule.NodeIds.Clear();
+        await Changed.InvokeAsync();
+    }
+
+    private async Task ToggleNode(RouterRule rule, Guid nodeId, bool selected)
+    {
+        if (selected)
+        {
+            if (!rule.NodeIds.Contains(nodeId)) rule.NodeIds.Add(nodeId);
+        }
+        else
+        {
+            rule.NodeIds.Remove(nodeId);
+        }
+
+        await Changed.InvokeAsync();
+    }
+
+    private async Task AddOverride()
+    {
+        if (!_nodeToOverride.HasValue) return;
+        Model.NodeDefaultRoutes.Add(new RouterNodeDefaultRoute { NodeId = _nodeToOverride.Value });
+        _nodeToOverride = null;
+        await Changed.InvokeAsync();
+    }
+
+    private async Task AddSelectedOverride()
+    {
+        if (!_selectedNodeId.HasValue) return;
+        Model.NodeDefaultRoutes.Add(new RouterNodeDefaultRoute { NodeId = _selectedNodeId.Value });
+        await Changed.InvokeAsync();
+    }
+
+    private async Task ConfirmDeleteOverride()
+    {
+        if (_pendingOverrideDelete is null) return;
+        Model.NodeDefaultRoutes.Remove(_pendingOverrideDelete);
+        _pendingOverrideDelete = null;
+        await Changed.InvokeAsync();
     }
 
     private Task NotifyChanged()
@@ -215,16 +433,16 @@
         return string.Join('\n', ports.Select(x => x.From == x.To ? x.From.ToString() : $"{x.From}-{x.To}"));
     }
 
-    private void SetLinesAndNotify(RouterRule rule, List<string> destination, string text,
+    private async Task SetLinesAndNotify(RouterRule rule, List<string> destination, string text,
         Dictionary<Guid, string> values)
     {
         values[rule.Id] = text;
         destination.Clear();
         destination.AddRange(text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
-        Changed.InvokeAsync();
+        await Changed.InvokeAsync();
     }
 
-    private void ToggleRuleSet(List<Guid> destination, Guid id, bool selected)
+    private async Task ToggleRuleSet(List<Guid> destination, Guid id, bool selected)
     {
         if (selected)
         {
@@ -235,10 +453,10 @@
             destination.Remove(id);
         }
 
-        Changed.InvokeAsync();
+        await Changed.InvokeAsync();
     }
 
-    private void ToggleNetwork(RouterRule rule, RouterNetwork network, bool selected)
+    private async Task ToggleNetwork(RouterRule rule, RouterNetwork network, bool selected)
     {
         if (selected)
         {
@@ -249,10 +467,10 @@
             rule.Networks.Remove(network);
         }
 
-        Changed.InvokeAsync();
+        await Changed.InvokeAsync();
     }
 
-    private void SetPortsAndNotify(RouterRule rule, string text)
+    private async Task SetPortsAndNotify(RouterRule rule, string text)
     {
         rule.DestinationPorts.Clear();
         foreach (var line in text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
@@ -262,7 +480,7 @@
                 rule.DestinationPorts.Add(new RouterDestinationPortRange { From = from, To = parts.Length == 1 ? from : ushort.Parse(parts[1]) });
         }
 
-        Changed.InvokeAsync();
+        await Changed.InvokeAsync();
     }
 
 }
