@@ -30,7 +30,9 @@ public sealed class RouterSingBoxExtension(
             pageSize: int.MaxValue, token: cancellationToken)).ToList();
         var router = global.Router;
         compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes,
-            global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword, FindInterface, RuleSetDirectory);
+            global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword, runtimeEndpoint.ProbePort,
+            runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);
+
         pendingRouter = router.Enabled ? router : null;
         if (!router.Enabled) {
             context.Config.Experimental ??= new SingBoxExperimentalConfig();

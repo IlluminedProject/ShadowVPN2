@@ -113,8 +113,7 @@ public sealed class RouterRuntimeService(
                     continue;
                 }
 
-                var groupKey = selector.ExitGroups.GetValueOrDefault(tag);
-                var group = config.Groups.FirstOrDefault(item => item.Id.ToString("N") == groupKey) ?? selector.Group;
+                var group = selector.Group;
                 var probe = (Url: group?.ProbeUrl ?? config.DefaultProbeUrl,
                     Timeout: group?.ProbeTimeoutMilliseconds ?? 5000, Tag: tag);
                 if (probes.TryGetValue(probe, out var monitor) && monitor.IsHealthy &&
@@ -124,28 +123,28 @@ public sealed class RouterRuntimeService(
 
             selected.TryGetValue(selector.Tag, out var active);
             var tolerance = selector.Group?.SwitchToleranceMilliseconds ?? 50;
-            var current = active == RouterRouteCompiler.LocalTag
-                ? (Tag: active, Delay: 0)
-                : active == null
-                    ? default
-                    : candidates.FirstOrDefault(candidate => candidate.Tag == active);
-            var quickest = candidates.OrderBy(candidate => candidate.Delay).FirstOrDefault();
-            var next = quickest.Tag;
-            if (current.Tag != null && quickest.Tag != null && current.Delay - quickest.Delay < tolerance)
-                next = current.Tag;
+            var next = RouterSelector.Choose(candidates, active, tolerance);
             var fallback = false;
             if (next == null) {
                 if (selector.FailureAction == RouterFailureAction.Local) next = RouterRouteCompiler.LocalTag;
                 else {
-                    next = selector.FallbackTags.FirstOrDefault(tag => {
-                        if (tag == RouterRouteCompiler.LocalTag) return true;
-                        var groupKey = selector.ExitGroups.GetValueOrDefault(tag);
-                        var group = config.Groups.FirstOrDefault(item => item.Id.ToString("N") == groupKey) ??
-                                    selector.Group;
+                    var fallbackCandidates = new List<(string Tag, int Delay)>();
+                    foreach (var tag in selector.FallbackTags.Distinct()) {
+                        if (tag == RouterRouteCompiler.LocalTag) {
+                            fallbackCandidates.Add((tag, 0));
+                            continue;
+                        }
+
+                        var group = selector.FallbackGroup;
                         var probeKey = (Url: group?.ProbeUrl ?? config.DefaultProbeUrl,
                             Timeout: group?.ProbeTimeoutMilliseconds ?? 5000, Tag: tag);
-                        return probes.TryGetValue(probeKey, out var monitor) && monitor.IsHealthy;
-                    });
+                        if (probes.TryGetValue(probeKey, out var monitor) && monitor.IsHealthy &&
+                            delays.TryGetValue(probeKey, out var delay))
+                            fallbackCandidates.Add((tag, delay));
+                    }
+
+                    next = RouterSelector.Choose(fallbackCandidates, active,
+                        selector.FallbackGroup?.SwitchToleranceMilliseconds ?? 50);
                 }
 
                 fallback = next != null;
@@ -197,17 +196,19 @@ public sealed class RouterRuntimeService(
         ConcurrentDictionary<string, RouterSelector> health) {
         var probes = new Dictionary<(string Url, int Timeout, string Tag), RouterSelector>();
         foreach (var selector in compilation.Selectors.Values) {
-            foreach (var tag in selector.CandidateTags.Concat(selector.FallbackTags).Distinct()) {
-                if (tag == RouterRouteCompiler.LocalTag || tag == RouterRouteCompiler.BlockTag) continue;
-                var groupKey = selector.ExitGroups.GetValueOrDefault(tag);
-                var group = configuration.Groups.FirstOrDefault(item => item.Id.ToString("N") == groupKey) ??
-                            selector.Group;
-                var url = group?.ProbeUrl ?? configuration.DefaultProbeUrl;
-                var timeout = group?.ProbeTimeoutMilliseconds ?? 5000;
-                var key = (url, timeout, tag);
-                var healthKey = $"{url}:{timeout}:{tag}";
-                probes.TryAdd(key, health.GetOrAdd(healthKey,
-                    _ => new RouterSelector(group?.SwitchToleranceMilliseconds ?? 50)));
+            Add(selector.CandidateTags, selector.Group);
+            Add(selector.FallbackTags, selector.FallbackGroup);
+
+            void Add(IEnumerable<string> tags, RouterGroup? group) {
+                foreach (var tag in tags.Distinct()) {
+                    if (tag == RouterRouteCompiler.LocalTag || tag == RouterRouteCompiler.BlockTag) continue;
+                    var url = group?.ProbeUrl ?? configuration.DefaultProbeUrl;
+                    var timeout = group?.ProbeTimeoutMilliseconds ?? 5000;
+                    var key = (url, timeout, tag);
+                    var healthKey = $"{url}:{timeout}:{tag}";
+                    probes.TryAdd(key, health.GetOrAdd(healthKey,
+                        _ => new RouterSelector(group?.SwitchToleranceMilliseconds ?? 50)));
+                }
             }
         }
 

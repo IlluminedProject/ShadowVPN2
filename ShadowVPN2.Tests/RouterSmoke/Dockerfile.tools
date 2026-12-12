@@ -1,0 +1,11 @@
+FROM shadowvpn2-router-smoke:local AS app
+
+FROM python:3.13-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ethtool openssl iputils-ping libcap2-bin \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=app /usr/local/bin/sing-box /usr/local/bin/sing-box
+RUN setcap -r /usr/local/bin/sing-box
+COPY tools.py /tools.py
+COPY client.py /client.py
+COPY policy.py /policy.py
+ENTRYPOINT ["python", "/tools.py"]

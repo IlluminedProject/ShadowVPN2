@@ -10,5 +10,6 @@ public sealed record RouterSelectorDefinition(
     IReadOnlyList<string> FallbackTags,
     RouterFailureAction FailureAction,
     RouterGroup? Group,
+    RouterGroup? FallbackGroup,
     IReadOnlyDictionary<string, string> ExitGroups,
     IReadOnlyDictionary<string, IReadOnlyList<Guid>> ExitIdsByOutboundTag);

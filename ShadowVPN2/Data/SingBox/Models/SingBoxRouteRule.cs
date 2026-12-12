@@ -4,6 +4,7 @@ namespace ShadowVPN2.Data.SingBox.Models;
 
 public sealed class SingBoxRouteRule {
     [JsonPropertyName("inbound")] public List<string>? Inbound { get; set; }
+    [JsonPropertyName("auth_user")] public List<string>? AuthUser { get; set; }
     [JsonPropertyName("domain")] public List<string>? Domain { get; set; }
     [JsonPropertyName("domain_suffix")] public List<string>? DomainSuffix { get; set; }
     [JsonPropertyName("domain_keyword")] public List<string>? DomainKeyword { get; set; }

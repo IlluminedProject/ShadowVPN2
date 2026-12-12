@@ -31,6 +31,11 @@ public sealed class RouterSelector {
     }
 
     public string? Choose(IReadOnlyList<(string Tag, int Delay)> candidates, string? current) {
+        return Choose(candidates, current, switchToleranceMilliseconds);
+    }
+
+    internal static string? Choose(IReadOnlyList<(string Tag, int Delay)> candidates, string? current,
+        int switchToleranceMilliseconds) {
         var fastest = candidates.OrderBy(candidate => candidate.Delay).FirstOrDefault();
         if (fastest.Tag == null) return null;
         var active = candidates.FirstOrDefault(candidate => candidate.Tag == current);

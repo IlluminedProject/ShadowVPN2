@@ -181,6 +181,16 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
+    public void Backup_group_selection_uses_lowest_latency_with_hysteresis() {
+        RouterSelector.Choose([("backup-slow", 150), ("backup-fast", 10)], null, 50)
+            .Should().Be("backup-fast");
+        RouterSelector.Choose([("backup-current", 55), ("backup-fast", 10)], "backup-current", 50)
+            .Should().Be("backup-current");
+        RouterSelector.Choose([("backup-current", 70), ("backup-fast", 10)], "backup-current", 50)
+            .Should().Be("backup-fast");
+    }
+
+    [Fact]
     public async Task Generated_router_configuration_passes_pinned_sing_box_check() {
         var (local, remote) = CreateNodes();
         var exitId = Guid.NewGuid();
@@ -231,7 +241,8 @@ public sealed class RouterRouteCompilerTests {
     private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,
         EntityClusterNode remote) {
         return new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote], "user", "secret",
-            address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
+            19091, "process-secret", address => address == local.AwgMeshIp ? "mesh999" : null,
+            "/tmp/router-rulesets");
     }
 
     private static (EntityClusterNode Local, EntityClusterNode Remote) CreateNodes() {

@@ -9,10 +9,11 @@ public sealed class RouterRouteCompiler {
     public const string LocalTag = "router-local";
     public const string BlockTag = "router-block";
     public const string RelayInboundTag = "router-relay-in";
+    public const string ProbeInboundTag = "router-probe-in";
 
     public RouterCompilation Compile(RouterConfiguration router, Guid localNodeId,
         IReadOnlyList<EntityClusterNode> nodes, string? relayUsername, string? relayPassword,
-        Func<string, string?> interfaceForAddress, string ruleSetDirectory) {
+        int probePort, string processSecret, Func<string, string?> interfaceForAddress, string ruleSetDirectory) {
         var outbounds = new List<OutboundConfig>();
         var rules = new List<SingBoxRouteRule>();
         var selectors = new Dictionary<string, RouterSelectorDefinition>();
@@ -31,13 +32,30 @@ public sealed class RouterRouteCompiler {
         var localInterface = interfaceForAddress(localNode.AwgMeshIp);
         if (nodes.Count > 1 && string.IsNullOrWhiteSpace(localInterface))
             throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
-        var inbound = new SocksInboundConfig {
+        var relayInbound = new SocksInboundConfig {
             Tag = RelayInboundTag, Listen = localNode.AwgMeshIp, ListenPort = router.RelayPort,
             Users = [new SocksUserConfig { Username = relayUsername, Password = relayPassword }]
         };
 
         foreach (var exit in router.Exits) AddExit(exit);
         rules.Add(new SingBoxRouteRule { Inbound = [RelayInboundTag], Action = "route", Outbound = LocalTag });
+        var probeTags = exitTags.Values
+            .Where(tag => tag != LocalTag && tag != BlockTag)
+            .Distinct()
+            .ToList();
+        var probeInbound = probeTags.Count == 0
+            ? null
+            : new SocksInboundConfig {
+                Tag = ProbeInboundTag, Listen = "127.0.0.1", ListenPort = probePort,
+                Users = probeTags.Select(tag => new SocksUserConfig { Username = tag, Password = processSecret })
+                    .ToList()
+            };
+        foreach (var tag in probeTags) {
+            rules.Add(new SingBoxRouteRule {
+                Inbound = [ProbeInboundTag], AuthUser = [tag], Action = "route", Outbound = tag
+            });
+        }
+
         foreach (var rule in router.Rules.Where(rule => rule.Enabled)) {
             var selectorTag = BuildRouteTarget(rule.Route, $"router-rule-{rule.Id:N}", rule.Id);
             var compiledRule = BuildRule(rule, selectorTag);
@@ -68,7 +86,9 @@ public sealed class RouterRouteCompiler {
             }
         }
 
-        return new RouterCompilation(outbounds, rules, [inbound], selectors, exitTags, ruleSets, defaultTag);
+        return new RouterCompilation(outbounds, rules,
+            probeInbound == null ? [relayInbound] : [relayInbound, probeInbound], selectors, exitTags, ruleSets,
+            defaultTag);
 
         string AddDirect(string tag, LocalDirectExitTarget target) {
             if (outbounds.All(item => item.Tag != tag)) {
@@ -116,9 +136,12 @@ public sealed class RouterRouteCompiler {
             var targetGroup = route.Kind == RouterRouteKind.Group ? GetGroup(route.TargetId!.Value) : null;
             var candidateExitIds = targetExits.Select(exit => exit.Id).ToList();
             var candidates = targetExits.Select(AddExit).Distinct().ToList();
+            var fallbackGroup = route.FailureAction == RouterFailureAction.BackupGroup
+                ? GetGroup(route.BackupGroupId!.Value)
+                : null;
             var fallback = route.FailureAction switch {
                 RouterFailureAction.Local => [LocalTag],
-                RouterFailureAction.BackupGroup => GetGroup(route.BackupGroupId!.Value).ExitIds.Select(GetExit)
+                RouterFailureAction.BackupGroup => fallbackGroup!.ExitIds.Select(GetExit)
                     .Select(AddExit).Distinct().ToList(),
                 _ => new List<string>()
             };
@@ -132,9 +155,8 @@ public sealed class RouterRouteCompiler {
                     exitGroups[exitTags[route.TargetId!.Value]] = group.Id.ToString("N");
             }
 
-            if (route.FailureAction == RouterFailureAction.BackupGroup) {
-                var backup = GetGroup(route.BackupGroupId!.Value);
-                foreach (var id in backup.ExitIds) exitGroups[exitTags[id]] = backup.Id.ToString("N");
+            if (fallbackGroup != null) {
+                foreach (var id in fallbackGroup.ExitIds) exitGroups[exitTags[id]] = fallbackGroup.Id.ToString("N");
             }
 
             var outboundExitIds = exitsByTag.ToDictionary(entry => entry.Key,
@@ -142,7 +164,7 @@ public sealed class RouterRouteCompiler {
             var candidateIds = candidates.SelectMany(tag => outboundExitIds.GetValueOrDefault(tag) ?? []).Distinct()
                 .ToList();
             selectors[selectorTag] = new RouterSelectorDefinition(ruleId, selectorTag, candidates,
-                candidateIds, fallback, route.FailureAction, targetGroup, exitGroups, outboundExitIds);
+                candidateIds, fallback, route.FailureAction, targetGroup, fallbackGroup, exitGroups, outboundExitIds);
             return selectorTag;
         }
 
