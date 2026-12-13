@@ -20,7 +20,8 @@ public sealed class WireGuardSubscriptionContributor(
 
         await keyService.EnsureKeyAsync(client, cancellationToken);
         var serverPublicKey = AwgKeyGenerator.GetPublicKey(wg.PrivateKey);
-        var mtu = client.WireGuard?.Mtu ?? wg.Mtu;
+        var mtu = client.WireGuard?.Mtu ?? AwgGlobalSettings.CalculateMtu(wg.S4);
+
         return new WireGuardConnectionInfo {
             ServerAddress = host,
             ServerPort = context.SelectWireGuardPort(wg.ListenPort, client.Id, wg.Id, host),

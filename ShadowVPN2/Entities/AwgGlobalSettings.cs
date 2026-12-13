@@ -10,7 +10,7 @@ public class AwgGlobalSettings : ProtocolGlobalSettings, IProtocolDefinition, IA
     }
 
     public override PortBinding ListenPort { get; set; } = new(51820);
-    public int Mtu { get; set; } = 1408;
+
     public string ServerAddress { get; set; } = "100.64.0.1/10";
     public string PrivateKey { get; set; } = GenerateKey();
 
@@ -48,6 +48,16 @@ public class AwgGlobalSettings : ProtocolGlobalSettings, IProtocolDefinition, IA
 
     public static ProtocolSocketKind SocketKind {
         get => ProtocolSocketKind.Udp;
+    }
+
+    public static int CalculateMtu(int? s4) {
+        const int pathMtu = 1400;
+        const int ipv4WireGuardOverhead = 60;
+        const int minimumMtu = 1280;
+        const int alignment = 8;
+
+        var mtu = Math.Max(minimumMtu, pathMtu - ipv4WireGuardOverhead - (s4 ?? 0));
+        return mtu / alignment * alignment;
     }
 
     public static AwgGlobalSettings CreateForCluster() {

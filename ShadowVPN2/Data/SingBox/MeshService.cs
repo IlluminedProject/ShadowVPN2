@@ -224,6 +224,7 @@ public sealed class MeshService(
             Address = [$"100.64.0.{nodeNumber + 10}/24"],
             PrivateKey = privateKey,
             ListenPort = settings?.ListenPort.ListenPort ?? 0,
+            Mtu = AwgGlobalSettings.CalculateMtu(settings?.S4),
             Jc = settings?.Jc,
             Jmin = settings?.Jmin,
             Jmax = settings?.Jmax,

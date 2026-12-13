@@ -295,8 +295,8 @@ public sealed class AdminSettingsService(
                     MainDomain = awg.MainDomain,
                     PrivateKey = (existing as AwgGlobalSettings)?.PrivateKey ?? new AwgGlobalSettings().PrivateKey,
                     ServerAddress = (existing as AwgGlobalSettings)?.ServerAddress ?? "100.64.0.1/10",
-                    Mtu = (existing as AwgGlobalSettings)?.Mtu ?? 1408,
                     H1 = awg.H1.NullIfDefault("1"),
+
                     H2 = awg.H2.NullIfDefault("2"),
                     H3 = awg.H3.NullIfDefault("3"),
                     H4 = awg.H4.NullIfDefault("4"),

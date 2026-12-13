@@ -128,7 +128,6 @@ public class ProtocolsController(
                     MainDomain = awg.MainDomain,
                     PrivateKey = current?.PrivateKey ?? new AwgGlobalSettings().PrivateKey,
                     ServerAddress = current?.ServerAddress ?? "100.64.0.1/10",
-                    Mtu = current?.Mtu ?? 1408,
                     H1 = awg.H1.NullIfDefault("1"),
                     H2 = awg.H2.NullIfDefault("2"),
                     H3 = awg.H3.NullIfDefault("3"),

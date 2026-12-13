@@ -10,7 +10,7 @@ public sealed class WireGuardAmneziaConfigContributor(WireGuardKeyService keySer
         foreach (var settings in protocols.OfType<AwgGlobalSettings>().Where(s => s.Enabled)) {
             var endpoint = new WireGuardEndpointConfig {
                 Tag = $"wireguard-clients-{settings.ListenPort.ListenPort}",
-                Mtu = settings.Mtu,
+                Mtu = AwgGlobalSettings.CalculateMtu(settings.S4),
                 Address = [settings.ServerAddress],
                 PrivateKey = settings.PrivateKey,
                 ListenPort = settings.ListenPort.ListenPort,

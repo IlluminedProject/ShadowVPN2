@@ -10,6 +10,15 @@ namespace ShadowVPN2.Tests;
 
 public sealed class AwgGlobalSettingsTests {
     [Theory]
+    [InlineData(null, 1336)]
+    [InlineData(23, 1312)]
+    [InlineData(60, 1280)]
+    [InlineData(65535, 1280)]
+    public void Wireguard_mtu_is_calculated_from_safe_ipv4_path_mtu(int? s4, int expected) {
+        AwgGlobalSettings.CalculateMtu(s4).Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData(-1)]
     [InlineData(65536)]
     [InlineData(int.MaxValue)]
