@@ -4,11 +4,13 @@ using Microsoft.AspNetCore.Components.Server.Circuits;
 using Polly;
 using Polly.Retry;
 using ShadowVPN2.Contracts.Application;
+using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Certificates;
 using ShadowVPN2.Data.Cluster;
 using ShadowVPN2.Data.Migrations;
 using ShadowVPN2.Data.Protocols;
+using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Data.SingBox.Contributors;
 using ShadowVPN2.Frontend;
@@ -81,6 +83,7 @@ public static class ApplicationServices {
         builder.Services.AddScoped<INodeApplicationService, NodeApplicationService>();
         builder.Services.AddScoped<INodeUpdatesService, NodeUpdatesService>();
         builder.Services.AddScoped<IClusterApplicationService, ClusterApplicationService>();
+        builder.Services.AddScoped<IRouterApplicationService, RouterApplicationService>();
         builder.Services.AddScoped<IAdminSettingsService, AdminSettingsService>();
         builder.Services.AddScoped<IApplicationUpdateService, ApplicationUpdateService>();
         builder.Services.AddSingleton<GlobalConfigurationService>();
@@ -94,6 +97,8 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<DeviceAuthorizationCleanupLease>();
         builder.Services.AddSubscriptions();
         builder.Services.AddSingleton<ProtocolSettingsService>();
+        builder.Services.AddSingleton<RouterSettingsValidator>();
+        builder.Services.AddSingleton<RouterSettingsService>();
         builder.Services.AddSingleton<ProtocolDomainService>();
         builder.Services.AddSingleton<ClusterSettingsService>();
         builder.Services.AddSingleton<NodeService>();
@@ -111,10 +116,19 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<SingBoxRuntimeClient>();
         builder.Services.AddSingleton<MeshService>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<MeshService>());
+        builder.Services.AddSingleton<RouterRouteCompiler>();
+        builder.Services.AddHttpClient(nameof(RouterRuleSetSynchronizer))
+            .ConfigurePrimaryHttpMessageHandler(RouterRuleSetHttpHandler.Create);
+        builder.Services.AddSingleton<RouterRuleSetSynchronizer>();
+        builder.Services.AddSingleton<RouterRuntimeClient>();
+
+        builder.Services.AddSingleton<RouterRuntimeService>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<RouterRuntimeService>());
         builder.Services.AddSingleton<ISingBoxExtension, RemoveEmptyInboundsExtension>();
         builder.Services.AddSingleton<NaiveProxySharedPortExtension>();
         builder.Services.AddSingleton<ISingBoxExtension>(sp => sp.GetRequiredService<NaiveProxySharedPortExtension>());
         builder.Services.AddSingleton<ISingBoxExtension, PortRangeRedirectService>();
+        builder.Services.AddSingleton<ISingBoxExtension, RouterSingBoxExtension>();
         builder.Services.AddSingleton<SingBoxService>();
         builder.Services.AddSingleton<FreeTurnClientIdService>();
         builder.Services.AddSingleton<FreeTurnService>();

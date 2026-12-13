@@ -1,0 +1,236 @@
+@page "/admin/router"
+@rendermode InteractiveServer
+@attribute [Authorize(Policy = "Settings.View")]
+@inject IRouterApplicationService RouterApi
+@inject ILogger<AdminRouter> Logger
+@implements IDisposable
+
+<PageTitle>Router - ShadowVPN2</PageTitle>
+
+<GlobalErrorBoundary @key="_request">
+    <div>
+        <div class="page-header">
+            <div>
+                <h1>Router</h1>
+                <p class="text-body-secondary mb-0">Configure cluster routing, exits, rule sets and runtime
+                    selection.</p>
+            </div>
+        </div>
+
+        @if (_loading)
+        {
+            <div class="app-status text-body-secondary" role="status">
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Loading router settings…
+            </div>
+        }
+        else if (!_loaded)
+        {
+            <div class="alert alert-danger" role="alert">@_error</div>
+        }
+        else
+        {
+            @if (_resetRequested)
+            {
+                <ConfirmDialog Title="Reset router changes"
+                               Message="Discard all unsaved router changes and restore the last loaded or saved settings?"
+                               ConfirmText="Reset changes" OnConfirm="ResetChanges"
+                               OnCancel="() => _resetRequested = false"/>
+            }
+            <EditForm EditContext="_editContext" OnValidSubmit="SaveAsync" class="settings-frame">
+                <Blazilla.FluentValidator Validator="_validator"/>
+                <ValidationSummary/>
+
+                @if (!string.IsNullOrEmpty(_error))
+                {
+                    <div class="alert alert-danger" role="alert">@_error</div>
+                }
+
+                <fieldset disabled="@_saving">
+                    <legend class="visually-hidden">Router settings</legend>
+
+                    <div class="form-check form-switch field">
+                        <InputCheckbox id="router-enabled" class="form-check-input"
+                                       @bind-Value="_request.Router.Enabled"/>
+                        <label class="form-check-label" for="router-enabled">Enable cluster router</label>
+                    </div>
+
+                    <div class="row g-3">
+                        <div class="col-md-4 field">
+                            <label class="form-label" for="router-relay-port">Relay SOCKS5 port</label>
+                            <InputNumber id="router-relay-port" class="form-control"
+                                         @bind-Value="_request.Router.RelayPort"/>
+                            <ValidationMessage For="() => _request.Router.RelayPort"/>
+                        </div>
+                        <div class="col-md-8 field">
+                            <label class="form-label" for="router-default-probe">Default probe URL</label>
+                            <InputText id="router-default-probe" class="form-control"
+                                       @bind-Value="_request.Router.DefaultProbeUrl"/>
+                            <ValidationMessage For="() => _request.Router.DefaultProbeUrl"/>
+                        </div>
+                    </div>
+
+                    <ul class="nav nav-tabs mt-4" role="tablist">
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link @TabClass(RouterTab.Rules)" type="button" role="tab"
+                                    @onclick="() => _tab = RouterTab.Rules">Rules
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link @TabClass(RouterTab.Exits)" type="button" role="tab"
+                                    @onclick="() => _tab = RouterTab.Exits">Exits, groups &amp; rule sets
+                            </button>
+                        </li>
+                        <li class="nav-item" role="presentation">
+                            <button class="nav-link @TabClass(RouterTab.Status)" type="button" role="tab"
+                                    @onclick="() => _tab = RouterTab.Status">Status
+                            </button>
+                        </li>
+                    </ul>
+
+                    <div class="pt-3">
+                        @switch (_tab)
+                        {
+                            case RouterTab.Rules:
+                                <RouterRulesTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
+                                break;
+                            case RouterTab.Exits:
+                                <RouterExitsAndGroupsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
+                                                         Changed="MarkDirty"/>
+                                break;
+                            case RouterTab.Status:
+                                <RouterStatusTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"/>
+                                break;
+                        }
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(_message))
+                    {
+                        <div class="alert alert-success app-status mt-3" role="status">@_message</div>
+                    }
+
+                    <div class="form-actions">
+                        @if (_editorState.IsDirty)
+                        {
+                            <button class="btn btn-outline-danger" type="button" disabled="@_saving"
+                                    @onclick="() => _resetRequested = true">Reset changes
+                            </button>
+                        }
+                        <button class="btn btn-primary" type="submit" disabled="@_saving">
+                            @(_saving ? "Saving…" : "Save settings")
+                        </button>
+                        @if (_editorState.IsDirty)
+                        {
+                            <span class="text-body-secondary">Unsaved changes</span>
+                        }
+                    </div>
+                </fieldset>
+            </EditForm>
+        }
+    </div>
+</GlobalErrorBoundary>
+
+@code {
+    private readonly RouterSettingsValidator _validator = new();
+    private readonly RouterEditorState _editorState = new();
+    private RouterSettingsRequest _request = new() { Router = new RouterSettingsDto() };
+    private EditContext? _editContext;
+    private IReadOnlyList<NodeResponse> _nodes = [];
+    private bool _loading = true;
+    private bool _loaded;
+    private bool _saving;
+    private bool _resetRequested;
+    private string? _error;
+    private string? _message;
+    private RouterTab _tab;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var settingsTask = RouterApi.GetSettingsAsync();
+            var nodesTask = RouterApi.GetNodesAsync();
+            await Task.WhenAll(settingsTask, nodesTask);
+
+            var settings = await settingsTask;
+            _request = new RouterSettingsRequest { Router = settings };
+            _nodes = await nodesTask;
+            _editContext = new EditContext(_request);
+            _editContext.OnFieldChanged += OnFieldChanged;
+            _editorState.MarkClean(_request.Router);
+            _loaded = true;
+        }
+        catch (ApplicationServiceException ex)
+        {
+            Logger.LogWarning(ex, "Could not load router settings");
+            _error = "Could not load router settings.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        _error = null;
+        _message = null;
+        try
+        {
+            await RouterApi.SaveSettingsAsync(_request);
+            _editorState.MarkClean(_request.Router);
+            _message = "Router settings saved.";
+        }
+        catch (ApplicationServiceException ex)
+        {
+            Logger.LogWarning(ex, "Could not save router settings");
+            _error = "Could not save router settings.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private void OnFieldChanged(object? sender, FieldChangedEventArgs args)
+    {
+        _editorState.MarkDirty();
+    }
+
+    private void MarkDirty()
+    {
+        _editorState.MarkDirty();
+    }
+
+    private void ResetChanges()
+    {
+        _resetRequested = false;
+        if (_editContext is not null)
+            _editContext.OnFieldChanged -= OnFieldChanged;
+        _request = new RouterSettingsRequest { Router = _editorState.Reset() };
+        _editContext = new EditContext(_request);
+        _editContext.OnFieldChanged += OnFieldChanged;
+        _error = null;
+        _message = null;
+    }
+
+    private string TabClass(RouterTab tab)
+    {
+        return _tab == tab ? "active" : string.Empty;
+    }
+
+
+    public void Dispose()
+    {
+        if (_editContext is not null)
+            _editContext.OnFieldChanged -= OnFieldChanged;
+    }
+
+    private enum RouterTab
+    {
+        Rules,
+        Exits,
+        Status
+    }
+
+}

@@ -3,13 +3,12 @@ using System.Text.Json.Serialization;
 namespace ShadowVPN2.Data.SingBox.Models;
 
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(SocksInboundConfig), "socks")]
 [JsonDerivedType(typeof(Hysteria2InboundConfig), "hysteria2")]
 [JsonDerivedType(typeof(NaiveProxyInboundConfig), "naive")]
 public abstract class InboundConfig {
     [JsonPropertyName("tag")] public string Tag { get; set; } = null!;
-
     [JsonPropertyName("listen")] public string? Listen { get; set; }
-
     [JsonPropertyName("listen_port")] public int? ListenPort { get; set; }
 }
 
@@ -18,6 +17,8 @@ public abstract class InboundConfig {
 [JsonDerivedType(typeof(Hysteria2OutboundConfig), "hysteria2")]
 [JsonDerivedType(typeof(NaiveProxyOutboundConfig), "naive")]
 [JsonDerivedType(typeof(SelectorOutboundConfig), "selector")]
+[JsonDerivedType(typeof(SocksOutboundConfig), "socks")]
+[JsonDerivedType(typeof(BlockOutboundConfig), "block")]
 public abstract class OutboundConfig {
     [JsonPropertyName("tag")] public string Tag { get; set; } = null!;
 }

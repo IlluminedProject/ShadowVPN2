@@ -17,6 +17,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private readonly ILogger _logger;
+    private readonly Action? _processStarted;
     private readonly CancellationTokenSource _supervisorCancellation = new();
     private SingBoxConfig? _appliedConfig;
     private string? _appliedJson;
@@ -26,12 +27,18 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
     private Task _processExitTask = Task.CompletedTask;
     private Task? _supervisorTask;
 
-    internal SingBoxProcessHandle(ILogger logger, string binaryPath, AbsolutePath configDirectory) {
+    internal SingBoxProcessHandle(ILogger logger, string binaryPath, AbsolutePath configDirectory)
+        : this(logger, binaryPath, configDirectory, null) {
+    }
+
+    internal SingBoxProcessHandle(ILogger logger, string binaryPath, AbsolutePath configDirectory,
+        Action? processStarted) {
         _logger = logger;
         _binaryPath = binaryPath;
         _configDirectory = configDirectory;
         _configPath = configDirectory / "config.json";
         _candidatePath = configDirectory / "config.candidate.json";
+        _processStarted = processStarted;
     }
 
     public bool IsRunning {
@@ -296,7 +303,10 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
                 await _processExitTask.WaitAsync(startup.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
-                if (!process.HasExited) return;
+                if (!process.HasExited) {
+                    _processStarted?.Invoke();
+                    return;
+                }
             }
 
             ct.ThrowIfCancellationRequested();

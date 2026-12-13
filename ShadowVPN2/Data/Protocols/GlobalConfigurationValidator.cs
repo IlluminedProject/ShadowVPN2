@@ -8,8 +8,8 @@ public static class GlobalConfigurationValidator {
 
     public static void Validate(EntityGlobalConfiguration configuration) {
         ArgumentNullException.ThrowIfNull(configuration);
-
         ValidateMeshPort(configuration);
+        ValidateRouterRelayPort(configuration);
         var protocols = configuration.Protocols ?? [];
         var transports = configuration.Transports ?? [];
 
@@ -102,6 +102,24 @@ public static class GlobalConfigurationValidator {
             throw new ArgumentException($"UDP listen port {meshPort} is reserved for cluster mesh",
                 nameof(configuration));
         }
+    }
+
+    private static void ValidateRouterRelayPort(EntityGlobalConfiguration configuration) {
+        if (!configuration.Router.Enabled)
+            return;
+
+        var relayPort = configuration.Router.RelayPort;
+        ValidatePort(relayPort, "router relay");
+        var protocols = configuration.Protocols ?? [];
+        if (protocols.Any(protocol => ProtocolDefinitionMetadata.GetSocketKind(protocol) == ProtocolSocketKind.Tcp &&
+                                      protocol.ListenPort.Contains(relayPort)) ||
+            (configuration.Transports ?? []).Any(transport => {
+                var protocol = protocols.FirstOrDefault(candidate => candidate.Id == transport.ProtocolId);
+                return protocol is not null && GetTransportSocketKind(transport, protocol) == ProtocolSocketKind.Tcp &&
+                       transport.ListenPort.Contains(relayPort);
+            }))
+            throw new ArgumentException($"TCP listen port {relayPort} is reserved for router relay",
+                nameof(configuration));
     }
 
     private static void ValidateAwg(AwgGlobalSettings settings) {

@@ -25,7 +25,8 @@ public class SingBoxService(
     IEnumerable<ISingBoxExtension> extensions,
     IHostApplicationLifetime applicationLifetime,
     SingBoxRuntimeClient runtimeClient,
-    SingBoxRuntimeEndpoint runtimeEndpoint)
+    SingBoxRuntimeEndpoint runtimeEndpoint,
+    MeshService? meshService = null)
     : BackgroundService {
     public static readonly JsonSerializerOptions SerializerOptions = new() {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -37,20 +38,13 @@ public class SingBoxService(
     private readonly SemaphoreSlim _configurationGate = new(1, 1);
     private readonly ISingBoxExtension[] _extensions = extensions.ToArray();
     private readonly CancellationTokenSource _lifetime = new();
-
     private readonly SingBoxProcessHandle _process = processManager.Create("proxy");
-    private readonly SingBoxRuntimeClient _runtimeClient = runtimeClient;
     private int _disposed;
     private volatile bool _siteOnly;
     private volatile bool _stopping;
 
-    public bool IsRunning {
-        get => _process.IsRunning;
-    }
-
-    public bool IsSiteOnly {
-        get => _siteOnly;
-    }
+    public bool IsRunning { get => _process.IsRunning; }
+    public bool IsSiteOnly { get => _siteOnly; }
 
     public async Task InitializeModeAsync(CancellationToken ct) {
         using var session = documentStore.OpenAsyncSession();
@@ -69,27 +63,22 @@ public class SingBoxService(
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var registration = applicationLifetime.ApplicationStarted.Register(() => started.TrySetResult());
         await started.Task.WaitAsync(stoppingToken);
-
-        // Subscribe to changes
         globalConfigurationService.ConfigurationChanged += OnConfigurationChanged;
         managedCertificateService.CertificatesChanged += OnCertificatesChanged;
-
+        if (meshService != null) meshService.MeshReady += OnMeshReady;
         using var clientsSubscription = documentStore.Changes()
             .ForDocumentsInCollection<EntityClient>()
             .Subscribe(new ActionObserver<DocumentChange>(change => {
                 logger.LogInformation("Clients collection changed, regenerating sing-box config");
                 _ = RegenerateInBackgroundAsync();
             }));
-
         using var nodesSubscription = documentStore.Changes()
             .ForDocumentsInCollection<EntityClusterNode>()
             .Subscribe(new ActionObserver<DocumentChange>(change => {
                 logger.LogInformation("Nodes collection changed, reconciling sing-box mode");
                 _ = RegenerateInBackgroundAsync();
             }));
-
         await RegenerateInBackgroundAsync();
-
         await Task.Delay(Timeout.Infinite, stoppingToken);
     }
 
@@ -103,10 +92,13 @@ public class SingBoxService(
         return RegenerateAndApplyConfigAsync(CancellationToken.None);
     }
 
+    private void OnMeshReady(object? sender, EventArgs e) {
+        logger.LogInformation("Mesh interface ready, regenerating sing-box config");
+        _ = RegenerateInBackgroundAsync();
+    }
+
     private async Task RegenerateInBackgroundAsync() {
-        try {
-            await RegenerateAndApplyConfigAsync(CancellationToken.None);
-        }
+        try { await RegenerateAndApplyConfigAsync(CancellationToken.None); }
         catch (Exception exception) {
             logger.LogError(exception, "Failed to regenerate and apply sing-box configuration");
         }
@@ -137,13 +129,11 @@ public class SingBoxService(
             var configuration = await globalConfigurationService.GetAsync(ct);
             var protocols = configuration.Protocols;
             var clients = await session.Query<EntityClient>().ToListAsync(ct);
-
             var config = new SingBoxConfig();
             config.Log.Level = "debug";
             foreach (var contributor in contributors) await contributor.ContributeAsync(config, protocols, clients);
             var context = new SingBoxContext(config, clients, protocols, configuration.Transports);
             foreach (var extension in _extensions) await extension.ConfigureAsync(context, ct);
-
             config.Experimental ??= new SingBoxExperimentalConfig();
             config.Experimental.ClashApi ??= new SingBoxClashApiConfig {
                 ExternalController = runtimeEndpoint.Address,
@@ -151,57 +141,43 @@ public class SingBoxService(
             };
             var runtimeCandidate = _process.GetRuntimeApplyCandidate(config);
             if (runtimeCandidate != null &&
-                await TryApplyRuntimeAsync(config, runtimeCandidate, ct).ConfigureAwait(false)) {
-                logger.LogInformation("Applied runtime-only configuration change without restart");
+                await TryApplyRuntimeAsync(config, runtimeCandidate, ct)) {
                 _process.MarkRuntimeApplied(config);
             }
-            else {
-                await _process.ApplyConfigAsync(config, ct);
-            }
+            else await _process.ApplyConfigAsync(config, ct);
 
             foreach (var extension in _extensions) await extension.ApplyAsync(context, ct);
         }
-        finally {
-            _configurationGate.Release();
-        }
+        finally { _configurationGate.Release(); }
     }
 
-    /// <summary>
-    ///     RavenDB-first runtime application: the database is the source of truth,
-    ///     and only the deltas (users/peers) are pushed to the running instance.
-    ///     Returns false when the runtime path fails; the caller then falls back to
-    ///     a full restart.
-    /// </summary>
     private async Task<bool>
         TryApplyRuntimeAsync(SingBoxConfig candidate, SingBoxConfig applied, CancellationToken ct) {
         try {
-            var appliedInbounds = applied.Inbounds.ToDictionary(i => i.Tag, i => i);
+            var appliedInbounds = applied.Inbounds.ToDictionary(inbound => inbound.Tag, inbound => inbound);
             foreach (var inbound in candidate.Inbounds) {
                 if (!appliedInbounds.TryGetValue(inbound.Tag, out var previous) ||
                     InboundsEqual(previous, inbound)) continue;
-                if (inbound is not IRuntimeManagedInbound runtimeInbound)
-                    return false;
-                await _runtimeClient.ReplaceInboundUsersAsync(inbound.Tag, runtimeInbound.RuntimeUsers, ct)
-                    .ConfigureAwait(false);
+                if (inbound is not IRuntimeManagedInbound runtimeInbound) return false;
+                await runtimeClient.ReplaceInboundUsersAsync(inbound.Tag, runtimeInbound.RuntimeUsers, ct);
             }
 
-            var appliedEndpoints = applied.Endpoints.ToDictionary(e => e.Tag, e => e);
+            var appliedEndpoints = applied.Endpoints.ToDictionary(endpoint => endpoint.Tag, endpoint => endpoint);
             foreach (var endpoint in candidate.Endpoints) {
                 if (endpoint is not WireGuardEndpointConfig wireGuard ||
                     appliedEndpoints.GetValueOrDefault(endpoint.Tag) is not WireGuardEndpointConfig previousWireGuard)
                     continue;
                 if (PeersEqual(previousWireGuard.Peers, wireGuard.Peers)) continue;
                 IReadOnlyList<WireGuardPeerDto> peers = [
-                    .. wireGuard.Peers
-                        .Select(p => new WireGuardPeerDto {
-                            PublicKey = p.PublicKey,
-                            AllowedIps = p.AllowedIps,
-                            PersistentKeepaliveInterval = p.PersistentKeepaliveInterval,
-                            Address = p.Address,
-                            Port = p.Port
-                        })
+                    .. wireGuard.Peers.Select(peer => new WireGuardPeerDto {
+                        PublicKey = peer.PublicKey,
+                        AllowedIps = peer.AllowedIps,
+                        PersistentKeepaliveInterval = peer.PersistentKeepaliveInterval,
+                        Address = peer.Address,
+                        Port = peer.Port
+                    })
                 ];
-                await _runtimeClient.ReplaceEndpointPeersAsync(endpoint.Tag, peers, ct).ConfigureAwait(false);
+                await runtimeClient.ReplaceEndpointPeersAsync(endpoint.Tag, peers, ct);
             }
 
             return true;
@@ -225,41 +201,30 @@ public class SingBoxService(
             pair.First.Port != pair.Second.Port);
     }
 
-
     public override async Task StopAsync(CancellationToken cancellationToken) {
         _stopping = true;
         await _lifetime.CancelAsync();
         globalConfigurationService.ConfigurationChanged -= OnConfigurationChanged;
         managedCertificateService.CertificatesChanged -= OnCertificatesChanged;
+        if (meshService != null) meshService.MeshReady -= OnMeshReady;
         await _configurationGate.WaitAsync(CancellationToken.None);
         _configurationGate.Release();
-        try {
-            await base.StopAsync(cancellationToken);
-        }
-        finally {
-            await _process.DisposeAsync();
-        }
+        try { await base.StopAsync(cancellationToken); }
+        finally { await _process.DisposeAsync(); }
     }
 
     public override void Dispose() {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
-
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _stopping = true;
         _lifetime.Cancel();
         globalConfigurationService.ConfigurationChanged -= OnConfigurationChanged;
         managedCertificateService.CertificatesChanged -= OnCertificatesChanged;
-        try {
-            base.Dispose();
-        }
+        if (meshService != null) meshService.MeshReady -= OnMeshReady;
+        try { base.Dispose(); }
         finally {
             _configurationGate.Wait();
-            try {
-                _process.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            }
-            finally {
-                _configurationGate.Release();
-            }
+            try { _process.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            finally { _configurationGate.Release(); }
         }
     }
 }

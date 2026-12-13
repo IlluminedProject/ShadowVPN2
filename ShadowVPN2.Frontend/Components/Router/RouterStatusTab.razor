@@ -1,0 +1,233 @@
+@implements IDisposable
+
+<section aria-label="Router status">
+    <div class="d-flex flex-wrap gap-2 align-items-end justify-content-between mb-3">
+        <div>
+            <h2 class="h4 mb-1">Runtime status</h2>
+            <p class="text-body-secondary mb-0">Select a node to see its exit health and active routes.</p>
+        </div>
+        <div class="d-flex flex-wrap gap-2 align-items-end">
+            <div class="field">
+                <label class="form-label" for="router-status-node">Node</label>
+                <InputSelect id="router-status-node" class="form-select" TValue="Guid?" @bind-Value="_selectedNodeId"
+                             @bind-Value:after="LoadStatusAsync">
+                    @foreach (var node in Nodes)
+                    {
+                        <option value="@node.NodeId">@node.Name</option>
+                    }
+                </InputSelect>
+            </div>
+            <button class="btn btn-outline-secondary" type="button" @onclick="LoadStatusAsync" disabled="@_loading">
+                Refresh
+            </button>
+        </div>
+    </div>
+
+    @if (Nodes.Count == 0)
+    {
+        <div class="alert alert-info" role="status">No nodes are available.</div>
+    }
+    else if (_loading && _status is null)
+    {
+        <div class="app-status text-body-secondary" role="status"><span class="spinner-border spinner-border-sm"
+                                                                        aria-hidden="true"></span> Loading runtime
+            status…
+        </div>
+    }
+    else if (!string.IsNullOrEmpty(_error))
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+    else if (_status is null)
+    {
+        <div class="alert alert-info" role="status">Runtime status is not available for this node.</div>
+    }
+    else
+    {
+        <div class="d-flex align-items-center gap-2 mb-3">
+            @if (_loading)
+            {
+                <span class="text-body-secondary small">Refreshing…</span>
+            }
+            else
+            {
+                var stale = _updatedAt is null || DateTimeOffset.UtcNow - _updatedAt.Value > TimeSpan.FromMinutes(2);
+                <span
+                    class="text-body-secondary small">Updated @(_updatedAt?.ToLocalTime().ToString("T") ?? "never")</span>
+                @if (stale)
+                {
+                    <span class="badge text-bg-warning">Stale</span>
+                }
+            }
+        </div>
+
+        <h3 class="h5">Exit health</h3>
+        @if (_status.Exits.Count == 0)
+        {
+            <p class="text-body-secondary">No exit health data.</p>
+        }
+        else
+        {
+            <div class="table-responsive mb-4">
+                <table class="table align-middle">
+                    <thead>
+                    <tr>
+                        <th scope="col">Exit</th>
+                        <th scope="col">Availability</th>
+                        <th scope="col">Delay</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var item in _status.Exits)
+                    {
+                        <tr @key="item.ExitId">
+                            <td>@ExitName(item.ExitId)</td>
+                            <td>
+                                <span
+                                    class="badge @(item.Available ? "text-bg-success" : "text-bg-danger")">@(item.Available ? "Available" : "Unavailable")</span>
+                            </td>
+                            <td>@(item.DelayMilliseconds.HasValue ? $"{item.DelayMilliseconds.Value} ms" : "—")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        <h3 class="h5">Active routes</h3>
+        @if (_status.Routes.Count == 0)
+        {
+            <p class="text-body-secondary">No route status data.</p>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table align-middle">
+                    <thead>
+                    <tr>
+                        <th scope="col">Rule</th>
+                        <th scope="col">Selected outbound</th>
+                        <th scope="col">Fallback</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    @foreach (var item in _status.Routes)
+                    {
+                        <tr @key="item.RuleId">
+                            <td>@(item.RuleId.HasValue ? RuleName(item.RuleId.Value) : DefaultRouteName())</td>
+                            <td><code>@item.SelectedOutbound</code></td>
+                            <td>@(item.FallbackActive ? "Active" : "No")</td>
+                        </tr>
+                    }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter][EditorRequired] public RouterSettingsDto Model { get; set; } = new();
+    [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter] public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromSeconds(5);
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private Guid? _selectedNodeId;
+    private RouterNodeStatus? _status;
+    private DateTimeOffset? _updatedAt;
+    private bool _loading;
+    private string? _error;
+    private Task? _refreshTask;
+    private Guid? _refreshNodeId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Nodes.Count == 0)
+        {
+            _selectedNodeId = null;
+            _status = null;
+            return;
+        }
+
+        if (_selectedNodeId is null || !Nodes.Any(node => node.NodeId == _selectedNodeId))
+            _selectedNodeId = Nodes[0].NodeId;
+
+        if (_refreshNodeId != _selectedNodeId)
+        {
+            _refreshNodeId = _selectedNodeId;
+            _refreshTask ??= RefreshLoopAsync(_lifetime.Token);
+        }
+
+        await LoadStatusAsync();
+    }
+
+    private string SelectedNodeName => Nodes.FirstOrDefault(node => node.NodeId == _selectedNodeId)?.Name ?? string.Empty;
+
+    private async Task RefreshLoopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(RefreshInterval);
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                await InvokeAsync(LoadStatusAsync);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task LoadStatusAsync()
+    {
+        if (_selectedNodeId is null) return;
+        _loading = true;
+        _error = null;
+        var selected = _selectedNodeId.Value;
+        try
+        {
+            var status = await RouterApi.GetRuntimeStatusAsync(selected, _lifetime.Token);
+            if (_selectedNodeId == selected)
+            {
+                _status = status;
+                _updatedAt = status?.UpdatedAt;
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+        {
+        }
+        catch (ApplicationServiceException)
+        {
+            _error = "Could not load router runtime status.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private string ExitName(Guid exitId)
+    {
+        return Model.Exits.FirstOrDefault(exit => exit.Id == exitId)?.Name ?? exitId.ToString();
+    }
+
+    private string RuleName(Guid ruleId)
+    {
+        return Model.Rules.FirstOrDefault(rule => rule.Id == ruleId)?.Name ?? ruleId.ToString();
+    }
+
+    private string DefaultRouteName()
+    {
+        return _selectedNodeId.HasValue && Model.NodeDefaultRoutes.Any(route => route.NodeId == _selectedNodeId.Value)
+                ? "Default route (Node override)"
+                : "Default route (Cluster default)";
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+
+}

@@ -9,19 +9,21 @@ namespace ShadowVPN2.Tests;
 // lx: runtime-management — end-to-end check of the REST seam against a local
 // stub that mimics the sing-box runtime routes (SPEC 019/152).
 public class SingBoxRuntimeClientTests : IDisposable {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly string _secret = "test-secret";
 
     public SingBoxRuntimeClientTests() {
         var port = 51987 + Random.Shared.Next(100);
         while (true) {
-            _listener.Prefixes.Clear();
-            _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+            var listener = new HttpListener();
+            listener.Prefixes.Add($"http://127.0.0.1:{port}/");
             try {
-                _listener.Start();
+                listener.Start();
+                _listener = listener;
                 break;
             }
             catch (HttpListenerException) {
+                listener.Close();
                 port++;
             }
         }

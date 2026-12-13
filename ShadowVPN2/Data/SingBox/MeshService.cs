@@ -20,8 +20,27 @@ public sealed class MeshService(
     IServiceProvider services) : BackgroundService {
     private readonly SemaphoreSlim _configurationGate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly SingBoxProcessHandle _process = processManager.Create("mesh");
+    private readonly SingBoxProcessHandle _process = processManager.Create("mesh", MeshRestartNotification.Notify);
     private int _disposed;
+    public event EventHandler? MeshReady;
+
+    private async void OnMeshProcessReady() {
+        try {
+            var nodeNumber = localConfiguration.Value.NodeNumber;
+            await WaitForLocalAddressAsync(nodeNumber, _lifetime.Token);
+            MeshReady?.Invoke(this, EventArgs.Empty);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception exception) {
+            logger.LogError(exception, "Mesh restarted but its local address did not become ready");
+        }
+    }
+
+    public override Task StartAsync(CancellationToken cancellationToken) {
+        MeshRestartNotification.Ready += OnMeshProcessReady;
+        return base.StartAsync(cancellationToken);
+    }
+
 
     public async Task BootstrapAsync(int nodeNumber, string privateKey, AwgGlobalSettings settings,
         IEnumerable<WireGuardPeer> peers, CancellationToken ct) {

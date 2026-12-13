@@ -2,7 +2,7 @@ using System.Text.Json;
 using ShadowVPN2.Infrastructure.Containers.Docker.Models;
 using Xunit;
 
-namespace ShadowVPN2.Infrastructure.Containers.Tests;
+namespace ShadowVPN2.Infrastructure.Containers.Tests.Docker;
 
 public sealed class DockerImageMetadataTests {
     [Theory]

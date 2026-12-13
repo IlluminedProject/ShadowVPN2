@@ -1,0 +1,50 @@
+services:
+    entry:
+        image: shadowvpn2-router-smoke:local
+        environment:
+            ASPNETCORE_ENVIRONMENT: Testing
+            ASPNETCORE_URLS: https://+:8080
+            TestMode__AdminToken: ${ENTRY_TOKEN:?ENTRY_TOKEN is required}
+            TestMode__NodeName: entry
+            TestMode__NodeDomain: temporary.invalid
+        cap_add:
+            - NET_ADMIN
+            - NET_RAW
+            - NET_BIND_SERVICE
+        devices:
+            - /dev/net/tun:/dev/net/tun
+        volumes:
+            - entry-data:/data
+        networks:
+            mesh:
+                ipv4_address: 172.31.240.2
+                aliases:
+                    - temporary.invalid
+    
+    tools:
+        image: ${TOOLS_IMAGE:?TOOLS_IMAGE is required}
+        command: [ tools ]
+        networks:
+            mesh:
+                ipv4_address: 172.31.240.10
+                aliases:
+                    - tools
+    
+    client:
+        image: ${TOOLS_IMAGE:?TOOLS_IMAGE is required}
+        entrypoint: [ sleep ]
+        command: [ infinity ]
+        networks:
+            mesh:
+                ipv4_address: 172.31.240.20
+
+volumes:
+    entry-data:
+        name: ${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME is required}_entry-data
+
+networks:
+    mesh:
+        name: ${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME is required}_mesh
+        ipam:
+            config:
+                -   subnet: 172.31.240.0/24

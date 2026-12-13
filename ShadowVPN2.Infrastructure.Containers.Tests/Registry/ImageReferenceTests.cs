@@ -1,7 +1,7 @@
 using ShadowVPN2.Infrastructure.Containers.Registry.Models;
 using Xunit;
 
-namespace ShadowVPN2.Infrastructure.Containers.Tests;
+namespace ShadowVPN2.Infrastructure.Containers.Tests.Registry;
 
 public sealed class ImageReferenceTests {
     [Theory]
