@@ -139,9 +139,9 @@ public sealed class ClusterUpdateStorageTests(RavenServerFixture server) : IClas
                             }, topology, topology.NodeTag, timeout.Token), (AppException?)null);
                         }
                         catch (AppException exception) {
-                            return (null, exception);
+                            return (null!, exception);
                         }
-                    }, timeout.Token);
+                    }, timeout.Token)!;
             }
         }
     }

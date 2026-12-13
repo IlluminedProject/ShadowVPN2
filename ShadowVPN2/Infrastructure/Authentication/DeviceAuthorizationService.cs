@@ -6,8 +6,8 @@ using Microsoft.AspNetCore.Identity;
 using OpenIddict.Client;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Operations.Identities;
+using Raven.Client.Documents.Session;
 using Raven.Client.Exceptions;
-using ShadowVPN2.Contracts.Auth;
 using ShadowVPN2.Data;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Auth;
@@ -253,7 +253,7 @@ public sealed class DeviceAuthorizationService(
 
     public async Task CleanupExpiredAsync(CancellationToken cancellationToken) {
         using var session = documentStore.OpenAsyncSession();
-        session.Advanced.UseOptimisticConcurrency = true;
+        session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes;
         var transactions = await session.Advanced.AsyncDocumentQuery<DeviceAuthorizationTransaction>()
             .WhereLessThanOrEqual(nameof(DeviceAuthorizationTransaction.ExpiresAtUtc), DateTime.UtcNow)
             .WhereIn(nameof(DeviceAuthorizationTransaction.Status), [
@@ -279,7 +279,7 @@ public sealed class DeviceAuthorizationService(
     private async Task StartProcessingAsync(DeviceAuthorizationTransaction transaction, string correlationSecret,
         CancellationToken cancellationToken) {
         using var session = documentStore.OpenAsyncSession();
-        session.Advanced.UseOptimisticConcurrency = true;
+        session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes;
         var stored = await session.LoadAsync<DeviceAuthorizationTransaction>(transaction.Id, cancellationToken);
         if (stored is null || stored.Status != DeviceAuthorizationStatus.Pending) return;
         stored.Status = DeviceAuthorizationStatus.Processing;
@@ -351,7 +351,7 @@ public sealed class DeviceAuthorizationService(
     private async Task<DeviceAuthorizationTransaction?> ClaimCompletionAsync(string transactionId,
         string correlationSecret, CancellationToken cancellationToken) {
         using var session = documentStore.OpenAsyncSession();
-        session.Advanced.UseOptimisticConcurrency = true;
+        session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes;
         var transaction = await session.LoadAsync<DeviceAuthorizationTransaction>(
             $"DeviceAuthorizationTransactions/{transactionId}", cancellationToken);
         if (transaction is null)
@@ -373,7 +373,7 @@ public sealed class DeviceAuthorizationService(
 
     private async Task MarkExpiredAsync(string transactionId, CancellationToken cancellationToken) {
         using var session = documentStore.OpenAsyncSession();
-        session.Advanced.UseOptimisticConcurrency = true;
+        session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes;
         var transaction = await session.LoadAsync<DeviceAuthorizationTransaction>(
             $"DeviceAuthorizationTransactions/{transactionId}", cancellationToken);
         if (transaction is null || (transaction.Status != DeviceAuthorizationStatus.Pending &&
@@ -400,7 +400,7 @@ public sealed class DeviceAuthorizationService(
     private async Task CompleteProcessingAsync(string transactionId, string providerKey, string email,
         string? displayName) {
         using var session = documentStore.OpenAsyncSession();
-        session.Advanced.UseOptimisticConcurrency = true;
+        session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes;
         var transaction = await session.LoadAsync<DeviceAuthorizationTransaction>(
             $"DeviceAuthorizationTransactions/{transactionId}");
         if (transaction is null || transaction.Status != DeviceAuthorizationStatus.Processing)
@@ -425,7 +425,7 @@ public sealed class DeviceAuthorizationService(
         DeviceAuthorizationStatus status = DeviceAuthorizationStatus.Failed) {
         try {
             using var session = documentStore.OpenAsyncSession();
-            session.Advanced.UseOptimisticConcurrency = true;
+            session.Advanced.OptimisticConcurrencyMode = OptimisticConcurrencyMode.Writes;
             var transaction = await session.LoadAsync<DeviceAuthorizationTransaction>(
                 $"DeviceAuthorizationTransactions/{transactionId}");
             if (transaction is null || transaction.Status != DeviceAuthorizationStatus.Processing)
@@ -442,7 +442,9 @@ public sealed class DeviceAuthorizationService(
 
     private static OidcAuthProvider GetProvider(EntityGlobalConfiguration config) {
         return config.Providers.OfType<OidcAuthProvider>().FirstOrDefault(x => x.IsEnabled &&
-            x.DeviceFlowMode is DeviceFlowMode.NonMainDomain or DeviceFlowMode.Always)
+                                                                               x.DeviceFlowMode is DeviceFlowMode
+                                                                                       .NonMainDomain
+                                                                                   or DeviceFlowMode.Always)
                ?? throw new InvalidOperationException("Device authorization is not enabled.");
     }
 
