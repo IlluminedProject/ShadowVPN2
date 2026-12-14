@@ -115,18 +115,23 @@ public sealed class RouterSingBoxExtension(
             return;
         }
 
-        var payloads = await ReadRuleSetPayloadsAsync(compilation, ct);
-        foreach (var ruleSet in compilation.RuleSets)
+        await HydrateRuntimeAsync(runtimeClient, compilation, pendingRouter, lastConfigJson ?? string.Empty, ct);
+    }
+
+    internal async Task HydrateRuntimeAsync(SingBoxRuntimeClient runtimeClient, RouterCompilation compiled,
+        RouterConfiguration router, string topologyJson, CancellationToken ct) {
+        var payloads = await ReadRuleSetPayloadsAsync(compiled, ct);
+        foreach (var ruleSet in compiled.RuleSets)
             await runtimeClient.PutRuleSetAsync(ruleSet.Tag, ruleSet.Format, payloads[ruleSet.Tag], ct);
-        if (compilation.Selectors.Count > 0)
-            await runtimeClient.PutSelectorsAsync(compilation.Selectors, ct);
-        await runtimeClient.PutRouteAsync(compilation.Rules, compilation.Final ?? RouterRouteCompiler.BlockTag, ct);
+        if (compiled.Selectors.Count > 0)
+            await runtimeClient.PutSelectorsAsync(compiled.Selectors, ct);
+        await runtimeClient.PutRouteAsync(compiled.Rules, compiled.Final ?? RouterRouteCompiler.BlockTag, ct);
+        await runtimeService.RestoreSelectionsAsync(compiled, router, topologyJson, ct);
         appliedRuleSetPayloads = payloads;
-        appliedRuleSetFormats = compilation.RuleSets.ToDictionary(set => set.Tag, set => set.Format);
-        appliedCompilation = compilation;
-        appliedRouter = pendingRouter;
-        appliedTopologyJson = lastConfigJson;
-        runtimeService.SetConfiguration(compilation, pendingRouter, lastConfigJson ?? string.Empty);
+        appliedRuleSetFormats = compiled.RuleSets.ToDictionary(set => set.Tag, set => set.Format);
+        appliedCompilation = compiled;
+        appliedRouter = router;
+        appliedTopologyJson = topologyJson;
     }
 
     public async Task ApplyRuntimeDiffAsync(SingBoxRuntimeClient runtimeClient, CancellationToken ct) {

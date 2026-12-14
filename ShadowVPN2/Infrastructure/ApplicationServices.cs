@@ -19,6 +19,7 @@ using ShadowVPN2.Infrastructure.Configurations;
 using ShadowVPN2.Infrastructure.Containers;
 using ShadowVPN2.Infrastructure.RavenDb;
 using ShadowVPN2.Infrastructure.RavenDb.Migrations;
+using ShadowVPN2.WarpScout;
 using ApplicationUpdateService = ShadowVPN2.Frontend.ApplicationUpdateService;
 
 namespace ShadowVPN2.Infrastructure;
@@ -34,6 +35,7 @@ public static class ApplicationServices {
                 "TestMode requires ASPNETCORE_ENVIRONMENT=Testing, a token of at least 32 characters and valid setup values")
             .ValidateOnStart();
         builder.Services.AddOptions<SingBoxOptions>().BindConfiguration("SingBox");
+        builder.Services.AddOptions<WarpScoutOptions>().BindConfiguration("WarpScout");
         builder.Services.AddOptions<FreeTurnOptions>().BindConfiguration("FreeTurn");
         builder.Services.AddOptions<LocalConfiguration>();
         builder.Services.AddOptions<UpdaterOptions>().BindConfiguration("Updater");
@@ -100,6 +102,9 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<RouterSettingsValidator>();
         builder.Services.AddSingleton<RouterSettingsService>();
         builder.Services.AddSingleton<WarpAccountService>();
+        builder.Services.AddSingleton<WarpScoutRunner>();
+        builder.Services.AddSingleton<WarpScoutService>();
+        builder.Services.AddSingleton<WarpScoutMeshClient>();
 
         builder.Services.AddSingleton<ProtocolDomainService>();
         builder.Services.AddSingleton<ClusterSettingsService>();

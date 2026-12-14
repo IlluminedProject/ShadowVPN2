@@ -9,6 +9,11 @@ public sealed class PanelPathMiddleware(
         var configuration = await configurationService.GetAsync(context.RequestAborted);
         var panelPath = Normalize(configuration.PanelPath);
         var path = context.Request.Path;
+        if (path.StartsWithSegments("/api/router/warp/internal")) {
+            await next(context);
+            return;
+        }
+
         if (!configuration.PublicSite.Enabled) {
             if (path == "/")
                 context.Response.Redirect($"/devices{context.Request.QueryString}", true);

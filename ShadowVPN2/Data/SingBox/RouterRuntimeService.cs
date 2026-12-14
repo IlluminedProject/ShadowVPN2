@@ -15,6 +15,7 @@ public sealed class RouterRuntimeService(
     ILogger<RouterRuntimeService> logger) : BackgroundService {
     private readonly ConcurrentDictionary<string, RouterSelector> health = new();
     private readonly ConcurrentDictionary<string, string> selected = new();
+    private readonly SemaphoreSlim selectorGate = new(1, 1);
     private readonly object stateLock = new();
     private RouterCompilation? compilation;
     private RouterConfiguration? configuration;
@@ -81,9 +82,27 @@ public sealed class RouterRuntimeService(
         }
     }
 
+    internal async Task RestoreSelectionsAsync(RouterCompilation nextCompilation, RouterConfiguration nextConfiguration,
+        string topologyJson, CancellationToken ct) {
+        await selectorGate.WaitAsync(ct);
+        try {
+            SetConfiguration(nextCompilation, nextConfiguration, topologyJson);
+            foreach (var selector in nextCompilation.Selectors) {
+                var outbound = selected.GetValueOrDefault(selector.Tag) ??
+                               selector.Default ?? RouterRouteCompiler.BlockTag;
+                await client.SelectAsync(selector.Tag, outbound, ct);
+            }
+        }
+        finally { selectorGate.Release(); }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
         while (!stoppingToken.IsCancellationRequested) {
-            try { await Task.Delay(TimeSpan.FromSeconds(await ProbeGenerationAsync(stoppingToken)), stoppingToken); }
+            try {
+                var interval = await ProbeGenerationAsync(client.ProbeAsync, stoppingToken);
+                await PublishStateAsync(stoppingToken);
+                await Task.Delay(TimeSpan.FromSeconds(interval), stoppingToken);
+            }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception exception) {
                 logger.LogError(exception, "Router runtime probe cycle failed");
@@ -92,7 +111,8 @@ public sealed class RouterRuntimeService(
         }
     }
 
-    private async Task<int> ProbeGenerationAsync(CancellationToken ct) {
+    internal async Task<int> ProbeGenerationAsync(Func<string, string, int, CancellationToken, Task<int>> probeAsync,
+        CancellationToken ct) {
         RouterCompilation? compiled;
         RouterConfiguration? config;
         long snapshot;
@@ -104,16 +124,13 @@ public sealed class RouterRuntimeService(
 
         if (compiled == null || config == null) {
             lock (stateLock) updatedAt = DateTimeOffset.UtcNow;
-            await PublishStateAsync(ct);
             return 5;
         }
 
         var probes = BuildProbePlan(compiled, config, health);
-        var delays = new Dictionary<(string Url, int Timeout, string Tag), int>();
         foreach (var (key, monitor) in probes) {
             ct.ThrowIfCancellationRequested();
-            var result = await ProbeAsync(() => client.ProbeAsync(key.Tag, key.Url, key.Timeout, ct), monitor, ct);
-            if (result.HasValue) delays[key] = result.Value;
+            await ProbeAsync(() => probeAsync(key.Tag, key.Url, key.Timeout, ct), monitor, ct);
             lock (stateLock) {
                 if (snapshot != generation)
                     return 1;
@@ -149,7 +166,7 @@ public sealed class RouterRuntimeService(
                 var probe = (Url: group?.ProbeUrl ?? config.DefaultProbeUrl,
                     Timeout: group?.ProbeTimeoutMilliseconds ?? 5000, Tag: tag);
                 if (probes.TryGetValue(probe, out var monitor) && monitor.IsHealthy &&
-                    delays.TryGetValue(probe, out var delay))
+                    monitor.DelayMilliseconds is { } delay)
                     candidates.Add((tag, delay));
             }
 
@@ -171,7 +188,7 @@ public sealed class RouterRuntimeService(
                         var probeKey = (Url: group?.ProbeUrl ?? config.DefaultProbeUrl,
                             Timeout: group?.ProbeTimeoutMilliseconds ?? 5000, Tag: tag);
                         if (probes.TryGetValue(probeKey, out var monitor) && monitor.IsHealthy &&
-                            delays.TryGetValue(probeKey, out var delay))
+                            monitor.DelayMilliseconds is { } delay)
                             fallbackCandidates.Add((tag, delay));
                     }
 
@@ -187,13 +204,22 @@ public sealed class RouterRuntimeService(
                 fallback = true;
             }
 
-            lock (stateLock) {
-                if (snapshot != generation)
-                    return 1;
-            }
+            await selectorGate.WaitAsync(ct);
+            try {
+                lock (stateLock) {
+                    if (snapshot != generation)
+                        return 1;
+                }
 
-            await client.SelectAsync(selector.Tag, next, ct);
-            selected[selector.Tag] = next;
+                await client.SelectAsync(selector.Tag, next, ct);
+                lock (stateLock) {
+                    if (snapshot != generation)
+                        return 1;
+                    selected[selector.Tag] = next;
+                }
+            }
+            finally { selectorGate.Release(); }
+
             routeStatus.Add(new RouterRouteStatus {
                 RuleId = selector.RuleId, SelectedOutbound = next, FallbackActive = fallback
             });
@@ -207,7 +233,6 @@ public sealed class RouterRuntimeService(
             updatedAt = DateTimeOffset.UtcNow;
         }
 
-        await PublishStateAsync(ct);
         return config.Groups.Select(group => group.ProbeIntervalSeconds).DefaultIfEmpty(30).Min();
     }
 

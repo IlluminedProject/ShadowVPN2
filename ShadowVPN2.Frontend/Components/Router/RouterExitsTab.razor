@@ -2,9 +2,21 @@
     <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
         <div>
             <h2 class="h4 mb-1">Exits</h2>
-            <p class="text-body-secondary mb-0">Local direct and remote node egress targets.</p>
+            <p class="text-body-secondary mb-0">Local direct, remote node, and WARP egress targets.</p>
         </div>
-        <button class="btn btn-outline-primary" type="button" @onclick="Add">Add exit</button>
+        <div class="actions">
+            <AuthorizeView Policy="Settings.Manage">
+                <button class="btn btn-outline-secondary" type="button" disabled="@(Nodes.Count == 0)"
+                        @onclick="() => _discovering = true">Discover WARP exit
+                </button>
+                @if (_discovering)
+                {
+                    <WarpExitWizardModal Nodes="Nodes" OnSelect="AddDiscoveredAsync"
+                                         OnClose="() => _discovering = false"/>
+                }
+            </AuthorizeView>
+            <button class="btn btn-outline-primary" type="button" @onclick="Add">Add exit</button>
+        </div>
     </div>
 
     <div class="table-responsive router-entity-table">
@@ -15,7 +27,7 @@
             {
                 <tr @key="exit.Id">
                     <th scope="row">@exit.Name</th>
-                    <td>@(exit.Target is LocalDirectExitTarget ? "Local direct" : "Node exit")</td>
+                    <td>@ExitKind(exit.Target)</td>
                     <td>@ExitSummary(exit)</td>
                     <td>@ExitUsage(exit)</td>
                     <td><button class="btn btn-sm btn-outline-primary" type="button" @onclick="() => _editing = exit">Edit</button></td>
@@ -28,7 +40,8 @@
 
 @if (_editing is not null)
 {
-    <RouterDrawer Title="Edit router exit" OnClose="Close" DeleteText="Delete" OnDelete="() => _pendingDelete = _editing">
+    <RouterDrawer @key="_editing.Id" Title="Edit router exit" OnClose="Close" DeleteText="Delete"
+                  OnDelete="() => _pendingDelete = _editing">
         <div class="row g-3">
             <div class="col-md-6 field">
                 <label class="form-label" for="exit-name">Name</label>
@@ -36,11 +49,19 @@
             </div>
             <div class="col-md-6 field">
                 <label class="form-label" for="exit-kind">Type</label>
-                <select id="exit-kind" class="form-select" value="@(_editing.Target is LocalDirectExitTarget ? "local" : "node")"
-                        @onchange="ChangeKind">
-                    <option value="node">Node exit</option>
-                    <option value="local">Local direct</option>
-                </select>
+                @if (_editing.Target is WarpWireGuardExitTarget or WarpMasqueExitTarget)
+                {
+                    <input id="exit-kind" class="form-control" value="@ExitKind(_editing.Target)" readonly/>
+                }
+                else
+                {
+                    <select id="exit-kind" class="form-select"
+                            value="@(_editing.Target is LocalDirectExitTarget ? "local" : "node")"
+                            @onchange="ChangeKind">
+                        <option value="node">Node exit</option>
+                        <option value="local">Local direct</option>
+                    </select>
+                }
             </div>
 
             @if (_editing.Target is NodeExitTarget target)
@@ -54,6 +75,79 @@
                             <option value="@node.NodeId">@node.Name</option>
                         }
                     </InputSelect>
+                </div>
+            }
+            else if (_editing.Target is WarpWireGuardExitTarget wireGuard)
+            {
+                @WarpFields(wireGuard.NodeId, wireGuard.EndpointAddress, wireGuard.EndpointPort, wireGuard.Mtu, wireGuard.DetourExitId,
+                        value => wireGuard.NodeId = value, value => wireGuard.EndpointAddress = value, value => wireGuard.EndpointPort = value,
+                        value => wireGuard.Mtu = value, value => wireGuard.DetourExitId = value)
+                @if (wireGuard.AmneziaWg is { } awg)
+                {
+                    <div class="col-12">
+                        <details>
+                            <summary>AmneziaWG settings</summary>
+                            <div class="row g-3 mt-1">
+                                <div class="col-md-4 field">
+                                    <label class="form-label" for="exit-awg-jc">Jc</label>
+                                    <InputUInt32 id="exit-awg-jc" class="form-control" @bind-Value="awg.Jc"
+                                                 @bind-Value:after="Notify"/>
+                                </div>
+                                <div class="col-md-4 field">
+                                    <label class="form-label" for="exit-awg-jmin">Jmin (bytes)</label>
+                                    <InputUInt32 id="exit-awg-jmin" class="form-control" @bind-Value="awg.Jmin"
+                                                 @bind-Value:after="Notify"/>
+                                </div>
+                                <div class="col-md-4 field">
+                                    <label class="form-label" for="exit-awg-jmax">Jmax (bytes)</label>
+                                    <InputUInt32 id="exit-awg-jmax" class="form-control" @bind-Value="awg.Jmax"
+                                                 @bind-Value:after="Notify"/>
+                                </div>
+                                @AwgPadding("S1", awg.S1, value => awg.S1 = value)
+                                @AwgPadding("S2", awg.S2, value => awg.S2 = value)
+                                @AwgPadding("S3", awg.S3, value => awg.S3 = value)
+                                @AwgPadding("S4", awg.S4, value => awg.S4 = value)
+                                @AwgText("H1", awg.H1, value => awg.H1 = value)
+                                @AwgText("H2", awg.H2, value => awg.H2 = value)
+                                @AwgText("H3", awg.H3, value => awg.H3 = value)
+                                @AwgText("H4", awg.H4, value => awg.H4 = value)
+                                @AwgText("I1", awg.I1, value => awg.I1 = value)
+                                @AwgText("I2", awg.I2, value => awg.I2 = value)
+                                @AwgText("I3", awg.I3, value => awg.I3 = value)
+                                @AwgText("I4", awg.I4, value => awg.I4 = value)
+                                @AwgText("I5", awg.I5, value => awg.I5 = value)
+                                <div class="col-md-6 field">
+                                    <label class="form-label" for="exit-awg-header-key">Replacement header protection
+                                        key (optional)</label>
+                                    <input id="exit-awg-header-key" class="form-control" type="password"
+                                           autocomplete="new-password"
+                                           @onchange="args => UpdateHeaderKeyAsync(awg, args.Value?.ToString())"/>
+                                </div>
+                                @AwgOption("random-trailers", "Random trailers", awg.RandomTrailers, value => awg.RandomTrailers = value)
+                                @AwgOption("disable-cookies", "Disable cookies", awg.DisableCookies, value => awg.DisableCookies = value)
+                            </div>
+                        </details>
+                    </div>
+                }
+            }
+            else if (_editing.Target is WarpMasqueExitTarget masque)
+            {
+                @WarpFields(masque.NodeId, masque.EndpointAddress, masque.EndpointPort, masque.Mtu, masque.DetourExitId,
+                        value => masque.NodeId = value, value => masque.EndpointAddress = value, value => masque.EndpointPort = value,
+                        value => masque.Mtu = value, value => masque.DetourExitId = value)
+                <div class="col-md-6 field">
+                    <label class="form-label" for="exit-masque-http">HTTP version</label>
+                    <InputSelect id="exit-masque-http" class="form-select" @bind-Value="masque.HttpVersion"
+                                 @bind-Value:after="Notify">
+                        <option value="@WarpMasqueHttpVersion.Auto">Auto</option>
+                        <option value="@WarpMasqueHttpVersion.H3">HTTP/3</option>
+                        <option value="@WarpMasqueHttpVersion.H2">HTTP/2</option>
+                    </InputSelect>
+                </div>
+                <div class="col-md-6 field">
+                    <label class="form-label" for="exit-masque-sni">TLS server name (optional)</label>
+                    <InputText id="exit-masque-sni" class="form-control" @bind-Value="masque.ServerName"
+                               @bind-Value:after="Notify"/>
                 </div>
             }
             else if (_editing.Target is LocalDirectExitTarget direct)
@@ -92,6 +186,15 @@
 
     private RouterExit? _editing;
     private RouterExit? _pendingDelete;
+    private bool _discovering;
+
+    private async Task AddDiscoveredAsync(RouterExit exit)
+    {
+        _discovering = false;
+        _editing = exit;
+        Model.Exits.Add(exit);
+        await Notify();
+    }
 
     private void Add()
     {
@@ -110,11 +213,178 @@
         Notify();
     }
 
-    private string ExitSummary(RouterExit exit)
+    private static string ExitKind(RouterExitTarget target) => target switch
     {
-        if (exit.Target is LocalDirectExitTarget) return "Local bind";
-        if (exit.Target is not NodeExitTarget nodeTarget) return string.Empty;
-        return Nodes.FirstOrDefault(node => node.NodeId == nodeTarget.NodeId)?.Name ?? "No node selected";
+            LocalDirectExitTarget => "Local direct",
+            WarpWireGuardExitTarget { AmneziaWg: not null } => "WARP AmneziaWG",
+            WarpWireGuardExitTarget => "WARP WireGuard",
+            WarpMasqueExitTarget => "WARP MASQUE",
+            _ => "Node exit"
+    };
+
+    private string ExitSummary(RouterExit exit) => exit.Target switch
+    {
+            LocalDirectExitTarget => "Local bind",
+            NodeExitTarget node => NodeName(node.NodeId),
+            WarpWireGuardExitTarget wireGuard => WarpSummary(wireGuard.NodeId, wireGuard.EndpointAddress,
+                    wireGuard.EndpointPort, wireGuard.Mtu, wireGuard.DetourExitId),
+            WarpMasqueExitTarget masque => WarpSummary(masque.NodeId, masque.EndpointAddress, masque.EndpointPort, masque.Mtu, masque.DetourExitId) +
+                                           $" · {HttpVersionLabel(masque.HttpVersion)}" + (string.IsNullOrWhiteSpace(masque.ServerName) ? "" : $" · SNI {masque.ServerName}"),
+            _ => string.Empty
+    };
+
+    private string NodeName(Guid id) => Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? "No node selected";
+
+    private string WarpSummary(Guid nodeId, string address, int port, int? mtu, Guid? detour)
+    {
+        var endpoint = string.IsNullOrWhiteSpace(address) ? "No endpoint selected" : WarpExitWizardModal.FormatEndpoint(address, port);
+        var summary = $"{endpoint} · {NodeName(nodeId)}";
+        if (mtu is not null) summary += $" · MTU {mtu}";
+        if (detour is not null) summary += $" · via {Model.Exits.Find(exit => exit.Id == detour)?.Name ?? "Unknown exit"}";
+        return summary;
+    }
+
+    private static string HttpVersionLabel(WarpMasqueHttpVersion version) => version switch
+    {
+            WarpMasqueHttpVersion.H3 => "HTTP/3",
+            WarpMasqueHttpVersion.H2 => "HTTP/2",
+            _ => "HTTP auto"
+    };
+
+    private RenderFragment WarpFields(Guid nodeId, string address, int port, int? mtu, Guid? detour,
+            Action<Guid> setNode, Action<string> setAddress, Action<int> setPort, Action<int?> setMtu, Action<Guid?> setDetour) => @<text>
+                                                                                                                                        <div class="col-md-6 field">
+                                                                                                                                            <label class="form-label"
+                                                                                                                                                   for="exit-warp-node">Node</label>
+                                                                                                                                            <InputSelect
+                                                                                                                                                    TValue="Guid"
+                                                                                                                                                    id="exit-warp-node"
+                                                                                                                                                    class="form-select"
+                                                                                                                                                    @bind-Value:get="nodeId"
+                                                                                                                                                    @bind-Value:set="value => UpdateAsync(setNode, value)">
+                                                                                                                                                <option value="@Guid.Empty">
+                                                                                                                                                    Select
+                                                                                                                                                    node
+                                                                                                                                                </option>
+                                                                                                                                                @foreach (var node in Nodes)
+                                                                                                                                                {
+                                                                                                                                                    <option value="@node.NodeId">@node.Name</option>
+                                                                                                                                                }
+                                                                                                                                            </InputSelect>
+                                                                                                                                        </div>
+                                                                                                                                        <div class="col-md-6 field">
+                                                                                                                                            <label class="form-label"
+                                                                                                                                                   for="exit-warp-detour">Detour
+                                                                                                                                                exit
+                                                                                                                                                (optional)</label>
+                                                                                                                                            <InputSelect
+                                                                                                                                                    TValue="Guid?"
+                                                                                                                                                    id="exit-warp-detour"
+                                                                                                                                                    class="form-select"
+                                                                                                                                                    @bind-Value:get="detour"
+                                                                                                                                                    @bind-Value:set="value => UpdateAsync(setDetour, value)">
+                                                                                                                                                <option value="">
+                                                                                                                                                    No
+                                                                                                                                                    detour
+                                                                                                                                                </option>
+                                                                                                                                                @foreach (var exit in Model.Exits)
+                                                                                                                                                {
+                                                                                                                                                    @if (exit.Id != _editing?.Id)
+                                                                                                                                                    {
+                                                                                                                                                        <option value="@exit.Id">@exit.Name</option>
+                                                                                                                                                    }
+                                                                                                                                                }
+                                                                                                                                            </InputSelect>
+                                                                                                                                        </div>
+                                                                                                                                        <div class="col-md-6 field">
+                                                                                                                                            <label class="form-label"
+                                                                                                                                                   for="exit-warp-address">Endpoint
+                                                                                                                                                address</label>
+                                                                                                                                            <InputText
+                                                                                                                                                    id="exit-warp-address"
+                                                                                                                                                    class="form-control"
+                                                                                                                                                    @bind-Value:get="address"
+                                                                                                                                                    @bind-Value:set="value => UpdateAsync(setAddress, value ?? string.Empty)"/>
+                                                                                                                                        </div>
+                                                                                                                                        <div class="col-md-3 field">
+                                                                                                                                            <label class="form-label"
+                                                                                                                                                   for="exit-warp-port">Endpoint
+                                                                                                                                                port</label>
+                                                                                                                                            <InputNumber
+                                                                                                                                                    TValue="int"
+                                                                                                                                                    id="exit-warp-port"
+                                                                                                                                                    class="form-control"
+                                                                                                                                                    min="1"
+                                                                                                                                                    max="65535"
+                                                                                                                                                    @bind-Value:get="port"
+                                                                                                                                                    @bind-Value:set="value => UpdateAsync(setPort, value)"/>
+                                                                                                                                        </div>
+                                                                                                                                        <div class="col-md-3 field">
+                                                                                                                                            <label class="form-label"
+                                                                                                                                                   for="exit-warp-mtu">MTU
+                                                                                                                                                (optional,
+                                                                                                                                                bytes)</label>
+                                                                                                                                            <InputNumber
+                                                                                                                                                    TValue="int?"
+                                                                                                                                                    id="exit-warp-mtu"
+                                                                                                                                                    class="form-control"
+                                                                                                                                                    @bind-Value:get="mtu"
+                                                                                                                                                    @bind-Value:set="value => UpdateAsync(setMtu, value)"/>
+                                                                                                                                        </div>
+                                                                                                                                    </text>;
+
+    private RenderFragment AwgPadding(string name, int? padding, Action<int?> set) => @<div class="col-md-3 field">
+                                                                                          <label class="form-label"
+                                                                                                 for="@($"exit-awg-{name}")">@name (bytes)</label>
+                                                                                          <InputNumber TValue="int?"
+                                                                                                       id="@($"exit-awg-{name}")"
+                                                                                                       class="form-control"
+                                                                                                       @bind-Value:get="padding"
+                                                                                                       @bind-Value:set="value => UpdateAsync(set, value)"/>
+                                                                                      </div>;
+
+    private RenderFragment AwgText(string name, string? text, Action<string?> set) => @<div class="col-md-6 field">
+                                                                                          <label class="form-label"
+                                                                                                 for="@($"exit-awg-{name}")">@name (optional)</label>
+                                                                                          <InputText
+                                                                                                  id="@($"exit-awg-{name}")"
+                                                                                                  class="form-control"
+                                                                                                  @bind-Value:get="text"
+                                                                                                  @bind-Value:set="value => UpdateAsync(set, value)"/>
+                                                                                      </div>;
+
+    private RenderFragment AwgOption(string id, string label, bool? value, Action<bool?> set) => @<div class="col-md-6 field">
+                                                                                                     <label class="form-label"
+                                                                                                            for="@($"exit-awg-{id}")">@label</label>
+                                                                                                     <InputSelect
+                                                                                                             TValue="bool?"
+                                                                                                             id="@($"exit-awg-{id}")"
+                                                                                                             class="form-select"
+                                                                                                             @bind-Value:get="value"
+                                                                                                             @bind-Value:set="newValue => UpdateAsync(set, newValue)">
+                                                                                                         <option value="">
+                                                                                                             Default
+                                                                                                         </option>
+                                                                                                         <option value="true">
+                                                                                                             Yes
+                                                                                                         </option>
+                                                                                                         <option value="false">
+                                                                                                             No
+                                                                                                         </option>
+                                                                                                     </InputSelect>
+                                                                                                 </div>;
+
+    private Task UpdateAsync<T>(Action<T> set, T value)
+    {
+        set(value);
+        return Notify();
+    }
+
+    private Task UpdateHeaderKeyAsync(WarpAmneziaWgOptions options, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return Task.CompletedTask;
+        options.HeaderProtectionKey = value;
+        return Notify();
     }
 
     private int ExitUsage(RouterExit exit)

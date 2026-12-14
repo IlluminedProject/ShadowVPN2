@@ -1,8 +1,10 @@
+using System.Net;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox;
+using ShadowVPN2.Exceptions;
 using ShadowVPN2.Infrastructure.Authentication;
 
 namespace ShadowVPN2.Frontend;
@@ -12,6 +14,7 @@ public sealed class RouterApplicationService(
     NodeService nodeService,
     RouterRuntimeService routerRuntimeService,
     RouterRuleSetSynchronizer ruleSetSynchronizer,
+    WarpScoutService warpScoutService,
     FrontendUserContext userContext) : IRouterApplicationService {
     public async Task<RouterSettingsResponse> GetSettingsAsync(CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
@@ -52,5 +55,58 @@ public sealed class RouterApplicationService(
         CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
         return await routerRuntimeService.GetStatusAsync(nodeId, cancellationToken);
+    }
+
+    public async Task<WarpAccountSummaryResponse> ImportWarpAccountAsync(WarpAccountImportRequest request,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        return await WarpCallAsync(() =>
+            warpScoutService.ImportAccountAsync(request.Name, request.AccountJson, cancellationToken));
+    }
+
+    public async Task<WarpAccountSummaryResponse> RegisterWarpAccountAsync(WarpAccountRegistrationRequest request,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        return await WarpCallAsync(() => warpScoutService.EnsureOrRegisterAccountAsync(request.NodeId,
+            request.IncludeMasque, cancellationToken));
+    }
+
+    public async Task<WarpScanStatus> StartWarpScanAsync(WarpScanRequest request,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        return await WarpCallAsync(() => warpScoutService.StartAsync(request, cancellationToken));
+    }
+
+    public async Task<WarpScanStatus> FindWarpJunkAsync(WarpFindJunkRequest request,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        return await WarpCallAsync(() => warpScoutService.FindJunkAsync(request, cancellationToken));
+    }
+
+    public async Task<WarpScanStatus> FindWarpSniAsync(WarpFindSniRequest request,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        return await WarpCallAsync(() => warpScoutService.FindSniAsync(request, cancellationToken));
+    }
+
+    public async Task<WarpScanStatus> GetWarpScanAsync(Guid scanId,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
+        return await WarpCallAsync(() => warpScoutService.GetAsync(scanId, cancellationToken));
+    }
+
+    public async Task<WarpScanStatus> CancelWarpScanAsync(Guid scanId,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        return await WarpCallAsync(() => warpScoutService.CancelAsync(scanId, cancellationToken));
+    }
+
+    private static async Task<T> WarpCallAsync<T>(Func<Task<T>> call) {
+        try {
+            return await call();
+        }
+        catch (AppException exception) {
+            throw new ApplicationServiceException((HttpStatusCode)exception.StatusCode, exception.Message);
+        }
     }
 }

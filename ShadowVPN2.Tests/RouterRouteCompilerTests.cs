@@ -42,7 +42,8 @@ public sealed class RouterRouteCompilerTests {
         remoteOutbound.BindInterface.Should().Be("mesh999");
         remoteOutbound.Network.Should().Contain(["tcp", "udp"]);
         compiled.Outbounds.OfType<DirectOutboundConfig>().Should().Contain(outbound => outbound.RoutingMark == 77);
-        compiled.Selectors.Should().Contain(selector => selector.Tag == "router-default");
+        var selector = compiled.Selectors.Should().ContainSingle(item => item.Tag == "router-default").Which;
+        selector.Default.Should().Be(compiled.ExitOutboundTags[directId]);
         compiled.Final.Should().Be("router-default");
     }
 

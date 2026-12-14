@@ -25,10 +25,12 @@ public class SetupMiddleware(RequestDelegate next) {
         var isSetupRoute = path == "/setup";
         var isSetupApiRoute = path != null && path.StartsWith("/api/setup");
         var isStatusRoute = path != null && path.StartsWith("/api/node/status");
+        var isWarpInternalRoute = path != null && path.StartsWith("/api/router/warp/internal",
+            StringComparison.OrdinalIgnoreCase);
 
         if (needsSetup) {
             // If setup is needed, block access to everything except setup routes and status route
-            if (!isSetupRoute && !isSetupApiRoute && !isStatusRoute) {
+            if (!isSetupRoute && !isSetupApiRoute && !isStatusRoute && !isWarpInternalRoute) {
                 if (isApi) {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     await context.Response.WriteAsJsonAsync(new { message = "Initial setup is required." });
