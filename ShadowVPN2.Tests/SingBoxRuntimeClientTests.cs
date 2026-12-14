@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
+using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.SingBox;
+using ShadowVPN2.Data.SingBox.Models;
 using Xunit;
 
 namespace ShadowVPN2.Tests;
@@ -11,6 +13,9 @@ namespace ShadowVPN2.Tests;
 public class SingBoxRuntimeClientTests : IDisposable {
     private readonly HttpListener _listener;
     private readonly string _secret = "test-secret";
+
+    private readonly List<(string Method, string Path, string ContentType, string Body)> requests = [];
+    private int responseStatus = 204;
 
     public SingBoxRuntimeClientTests() {
         var port = 51987 + Random.Shared.Next(100);
@@ -57,14 +62,17 @@ public class SingBoxRuntimeClientTests : IDisposable {
             if (auth != $"Bearer {_secret}") {
                 context.Response.StatusCode = 401;
             }
-            else if (context.Request.HttpMethod == "PUT" && context.Request.Url!.AbsolutePath.EndsWith("/users")) {
+            else {
                 using var reader = new StreamReader(context.Request.InputStream);
                 var body = await reader.ReadToEndAsync().ConfigureAwait(false);
-                await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body))
-                    .ConfigureAwait(false);
-            }
-            else {
-                context.Response.StatusCode = 404;
+                requests.Add((context.Request.HttpMethod, context.Request.Url!.AbsolutePath,
+                    context.Request.ContentType ?? string.Empty, body));
+                if (context.Request.Url.AbsolutePath.EndsWith("/users", StringComparison.Ordinal)) {
+                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body))
+                        .ConfigureAwait(false);
+                }
+                else
+                    context.Response.StatusCode = responseStatus;
             }
         }
         finally {
@@ -81,6 +89,51 @@ public class SingBoxRuntimeClientTests : IDisposable {
 
         var user = Assert.Single(result);
         Assert.Equal("alice", user.Username);
+    }
+
+    [Fact]
+    public async Task RuntimeRoutingMethods_SendExpectedPayloadsAndEscapedTags() {
+        using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
+            NullLogger<SingBoxRuntimeClient>.Instance);
+        await client.PutRuleSetAsync("set /one", RouterRuleSetFormat.Binary,
+            new byte[] { 1, 2, 3 });
+        await client.PutRuleSetAsync("source", RouterRuleSetFormat.Source,
+            "{}"u8.ToArray());
+        await client.DeleteRuleSetAsync("set /one");
+        await client.PutSelectorsAsync([
+            new SelectorOutboundConfig {
+                Tag = "router-default", Outbounds = ["exit"], Default = "exit"
+            }
+        ]);
+        await client.DeleteSelectorAsync("router-default");
+        await client.PutRouteAsync([new SingBoxRouteRule { Action = "sniff" }], "router-block");
+
+        Assert.Contains(requests, request => request.Method == "PUT" &&
+                                             request.Path == "/runtime/rule-sets/set%20%2Fone" &&
+                                             request.ContentType.StartsWith("application/octet-stream",
+                                                 StringComparison.Ordinal));
+        Assert.Contains(requests, request => request.Method == "PUT" && request.Path == "/runtime/rule-sets/source" &&
+                                             request.ContentType.StartsWith("application/json",
+                                                 StringComparison.Ordinal));
+        Assert.Contains(requests,
+            request => request.Method == "DELETE" && request.Path == "/runtime/rule-sets/set%20%2Fone");
+        var selectors = Assert.Single(requests, request => request.Path == "/runtime/outbounds/selectors").Body;
+        Assert.Contains("\"selectors\"", selectors);
+        Assert.DoesNotContain("\"type\"", selectors);
+        var route = Assert.Single(requests, request => request.Path == "/runtime/route").Body;
+        Assert.Contains("\"action\":\"sniff\"", route);
+        Assert.Contains("\"final\":\"router-block\"", route);
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(409)]
+    public async Task RuntimeApiErrors_Throw(int status) {
+        responseStatus = status;
+        using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
+            NullLogger<SingBoxRuntimeClient>.Instance);
+        await Assert.ThrowsAsync<SingBoxRuntimeClient.SingBoxRuntimeException>(() =>
+            client.PutRouteAsync([], "router-block"));
     }
 
     [Fact]

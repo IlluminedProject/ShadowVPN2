@@ -1,6 +1,8 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data.SingBox.Models;
 
 namespace ShadowVPN2.Data.SingBox;
 
@@ -10,7 +12,10 @@ namespace ShadowVPN2.Data.SingBox;
 ///     without restarting the instance.
 /// </summary>
 public sealed class SingBoxRuntimeClient : IDisposable {
-    public static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web);
+    public static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web) {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
     private readonly HttpClient http;
     private readonly ILogger<SingBoxRuntimeClient> logger;
 
@@ -39,52 +44,102 @@ public sealed class SingBoxRuntimeClient : IDisposable {
     }
 
     public async Task<IReadOnlyList<RuntimeUserDto>> GetInboundUsersAsync(string tag, CancellationToken ct = default) {
-        var response = await http.GetAsync($"runtime/inbounds/{Uri.EscapeDataString(tag)}/users", ct)
-            .ConfigureAwait(false);
-        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
-        var payload = await response.Content.ReadFromJsonAsync<UsersResponse>(SerializerOptions, ct)
-            .ConfigureAwait(false);
+        using var response = await http.GetAsync($"runtime/inbounds/{Uri.EscapeDataString(tag)}/users", ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<UsersResponse>(SerializerOptions, ct);
         return payload?.Users ?? [];
     }
 
     public async Task<IReadOnlyList<RuntimeUserDto>> ReplaceInboundUsersAsync(string tag,
         IReadOnlyList<RuntimeUserDto> users, CancellationToken ct = default) {
         var response = await http.PutAsJsonAsync($"runtime/inbounds/{Uri.EscapeDataString(tag)}/users",
-            new UsersResponse { Users = users.ToList() }, SerializerOptions, ct).ConfigureAwait(false);
-        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
-        var payload = await response.Content.ReadFromJsonAsync<UsersResponse>(SerializerOptions, ct)
-            .ConfigureAwait(false);
+            new UsersResponse { Users = users.ToList() }, SerializerOptions, ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<UsersResponse>(SerializerOptions, ct);
         return payload?.Users ?? [];
     }
 
     public async Task<IReadOnlyList<WireGuardPeerDto>>
         GetEndpointPeersAsync(string tag, CancellationToken ct = default) {
-        var response = await http.GetAsync($"runtime/endpoints/{Uri.EscapeDataString(tag)}/peers", ct)
-            .ConfigureAwait(false);
-        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
-        var payload = await response.Content.ReadFromJsonAsync<PeersResponse>(SerializerOptions, ct)
-            .ConfigureAwait(false);
+        using var response = await http.GetAsync($"runtime/endpoints/{Uri.EscapeDataString(tag)}/peers", ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<PeersResponse>(SerializerOptions, ct);
         return payload?.Peers ?? [];
     }
 
     public async Task<IReadOnlyList<WireGuardPeerDto>> ReplaceEndpointPeersAsync(string tag,
         IReadOnlyList<WireGuardPeerDto> peers, CancellationToken ct = default) {
         var response = await http.PutAsJsonAsync($"runtime/endpoints/{Uri.EscapeDataString(tag)}/peers",
-            new PeersResponse { Peers = peers.ToList() }, SerializerOptions, ct).ConfigureAwait(false);
-        await EnsureSuccessAsync(response, ct).ConfigureAwait(false);
-        var payload = await response.Content.ReadFromJsonAsync<PeersResponse>(SerializerOptions, ct)
-            .ConfigureAwait(false);
+            new PeersResponse { Peers = peers.ToList() }, SerializerOptions, ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<PeersResponse>(SerializerOptions, ct);
         return payload?.Peers ?? [];
+    }
+
+    public async Task PutRuleSetAsync(string tag, RouterRuleSetFormat format,
+        ReadOnlyMemory<byte> payload, CancellationToken ct = default) {
+        using var request = new HttpRequestMessage(HttpMethod.Put,
+            $"runtime/rule-sets/{Uri.EscapeDataString(tag)}") {
+            Content = new ByteArrayContent(payload.ToArray())
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue(format == RouterRuleSetFormat.Binary
+            ? "application/octet-stream"
+            : "application/json");
+        using var response = await http.SendAsync(request, ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task DeleteRuleSetAsync(string tag, CancellationToken ct = default) {
+        using var response = await http.DeleteAsync($"runtime/rule-sets/{Uri.EscapeDataString(tag)}", ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task PutSelectorsAsync(IReadOnlyList<SelectorOutboundConfig> selectors,
+        CancellationToken ct = default) {
+        var payload = new RuntimeSelectorsRequest {
+            Selectors = selectors.Select(selector => new RuntimeSelectorDto {
+                Tag = selector.Tag, Outbounds = selector.Outbounds.ToList(), Default = selector.Default
+            }).ToList()
+        };
+        using var response = await http.PutAsJsonAsync("runtime/outbounds/selectors", payload, SerializerOptions, ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task DeleteSelectorAsync(string tag, CancellationToken ct = default) {
+        using var response = await http.DeleteAsync($"runtime/outbounds/selectors/{Uri.EscapeDataString(tag)}", ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task PutRouteAsync(IReadOnlyList<SingBoxRouteRule> rules, string finalOutbound,
+        CancellationToken ct = default) {
+        using var response = await http.PutAsJsonAsync("runtime/route",
+            new RuntimeRouteRequest { Rules = rules, Final = finalOutbound }, SerializerOptions, ct);
+        await EnsureSuccessAsync(response, ct);
     }
 
     private async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct) {
         if (response.IsSuccessStatusCode) return;
-        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync(ct);
         logger.LogWarning("sing-box runtime API returned {StatusCode}: {Body}", (int)response.StatusCode, body);
         throw new SingBoxRuntimeException($"runtime API returned {(int)response.StatusCode}: {body}");
     }
 
     public sealed class SingBoxRuntimeException(string message) : Exception(message);
+
+    private sealed class RuntimeSelectorsRequest {
+        [JsonPropertyName("selectors")] public IReadOnlyList<RuntimeSelectorDto> Selectors { get; init; } = [];
+    }
+
+    private sealed class RuntimeSelectorDto {
+        [JsonPropertyName("tag")] public string Tag { get; init; } = null!;
+        [JsonPropertyName("outbounds")] public List<string> Outbounds { get; init; } = [];
+        [JsonPropertyName("default")] public string? Default { get; init; }
+    }
+
+    private sealed class RuntimeRouteRequest {
+        [JsonPropertyName("rules")] public IReadOnlyList<SingBoxRouteRule> Rules { get; init; } = [];
+        [JsonPropertyName("final")] public string Final { get; init; } = null!;
+    }
 
     public sealed class UsersResponse {
         [JsonPropertyName("users")] public List<RuntimeUserDto> Users { get; set; } = [];

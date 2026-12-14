@@ -6,7 +6,8 @@ public sealed record RouterCompilation(
     IReadOnlyList<OutboundConfig> Outbounds,
     IReadOnlyList<SingBoxRouteRule> Rules,
     IReadOnlyList<InboundConfig> Inbounds,
-    IReadOnlyDictionary<string, RouterSelectorDefinition> Selectors,
+    IReadOnlyList<SelectorOutboundConfig> Selectors,
+    IReadOnlyDictionary<string, RouterSelectorDefinition> SelectorDefinitions,
     IReadOnlyDictionary<Guid, string> ExitOutboundTags,
-    IReadOnlyList<SingBoxRuleSetConfig>? RuleSets = null,
+    IReadOnlyList<RouterRuntimeRuleSet> RuleSets,
     string? Final = null);

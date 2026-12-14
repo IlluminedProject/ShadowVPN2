@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
@@ -16,13 +17,14 @@ public sealed class RouterRouteCompiler {
         int probePort, string processSecret, Func<string, string?> interfaceForAddress, string ruleSetDirectory) {
         var outbounds = new List<OutboundConfig>();
         var rules = new List<SingBoxRouteRule>();
+        var runtimeSelectors = new List<SelectorOutboundConfig>();
         var selectors = new Dictionary<string, RouterSelectorDefinition>();
         var exitTags = new Dictionary<Guid, string>();
         var exitsByTag = new Dictionary<string, HashSet<Guid>>();
         var groups = router.Groups.ToDictionary(group => group.Id);
         var exits = router.Exits.ToDictionary(exit => exit.Id);
         var nodeById = nodes.ToDictionary(node => node.NodeId);
-        if (!router.Enabled) return new RouterCompilation([], [], [], selectors, exitTags, Final: null);
+        if (!router.Enabled) return new RouterCompilation([], [], [], [], selectors, exitTags, [], null);
         var localNode = nodeById.GetValueOrDefault(localNodeId)
                         ?? throw new InvalidOperationException("Local cluster node is missing");
         if (string.IsNullOrWhiteSpace(relayUsername) || string.IsNullOrWhiteSpace(relayPassword))
@@ -62,6 +64,7 @@ public sealed class RouterRouteCompiler {
         var probeTags = exitTags.Values
             .Where(tag => tag != LocalTag && tag != BlockTag)
             .Distinct()
+            .Order(StringComparer.Ordinal)
             .ToList();
         var probeInbound = probeTags.Count == 0
             ? null
@@ -79,23 +82,27 @@ public sealed class RouterRouteCompiler {
         rules.Add(new SingBoxRouteRule { Action = "sniff" });
         rules.AddRange(compiledUserRules);
 
-        var ruleSets = new List<SingBoxRuleSetConfig>();
+        var ruleSets = new List<RouterRuntimeRuleSet>();
         foreach (var ruleSet in router.RuleSets.Where(ruleSet => usedRuleSetIds.Contains(ruleSet.Id))) {
             var path = Path.Combine(ruleSetDirectory, ruleSet.Id.ToString("N") +
                                                       (ruleSet.Format == RouterRuleSetFormat.Binary
                                                           ? ".srs"
                                                           : ".json"));
-            if (!File.Exists(path))
-                throw new FileNotFoundException($"Router rule-set file is missing: {ruleSet.Name}", path);
-            ruleSets.Add(new SingBoxRuleSetConfig {
-                Tag = $"router-ruleset-{ruleSet.Id:N}",
-                Format = ruleSet.Format == RouterRuleSetFormat.Binary ? "binary" : "source", Path = path
-            });
+            if (!IsValidRuleSet(path, ruleSet.Format))
+                throw new FileNotFoundException($"Router rule-set cache is missing or invalid: {ruleSet.Name}", path);
+            ruleSets.Add(new RouterRuntimeRuleSet($"router-ruleset-{ruleSet.Id:N}", ruleSet.Format, path));
         }
 
+        outbounds.Sort((left, right) => {
+            var leftOrder = left.Tag switch { "router-local" => 0, "router-block" => 1, _ => 2 };
+            var rightOrder = right.Tag switch { "router-local" => 0, "router-block" => 1, _ => 2 };
+            var order = leftOrder.CompareTo(rightOrder);
+            return order != 0 ? order : StringComparer.Ordinal.Compare(left.Tag, right.Tag);
+        });
+
         return new RouterCompilation(outbounds, rules,
-            probeInbound == null ? [relayInbound] : [relayInbound, probeInbound], selectors, exitTags, ruleSets,
-            defaultTag);
+            probeInbound == null ? [relayInbound] : [relayInbound, probeInbound], runtimeSelectors, selectors,
+            exitTags, ruleSets, defaultTag);
 
         string AddDirect(string tag, LocalDirectExitTarget target) {
             if (outbounds.All(item => item.Tag != tag)) {
@@ -153,7 +160,7 @@ public sealed class RouterRouteCompiler {
                 _ => new List<string>()
             };
             var all = candidates.Concat(fallback).Append(BlockTag).Distinct().ToList();
-            outbounds.Add(new SelectorOutboundConfig
+            runtimeSelectors.Add(new SelectorOutboundConfig
                 { Tag = selectorTag, Outbounds = all, Default = candidates.FirstOrDefault() ?? BlockTag });
             var exitGroups = targetGroup?.ExitIds.ToDictionary(id => exitTags[id], _ => targetGroup.Id.ToString("N"))
                              ?? new Dictionary<string, string>();
@@ -185,6 +192,28 @@ public sealed class RouterRouteCompiler {
             return groups.TryGetValue(id, out var group)
                 ? group
                 : throw new InvalidOperationException($"Router route references missing group {id}");
+        }
+    }
+
+    private static bool IsValidRuleSet(string path, RouterRuleSetFormat format) {
+        if (!File.Exists(path)) return false;
+        try {
+            if (format == RouterRuleSetFormat.Binary) {
+                Span<byte> signature = stackalloc byte[3];
+                using var stream = File.OpenRead(path);
+                return stream.Length > 3 && stream.Read(signature) == 3 && signature.SequenceEqual("SRS"u8);
+            }
+
+            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+            return document.RootElement.ValueKind == JsonValueKind.Object &&
+                   document.RootElement.TryGetProperty("version", out var version) && version.TryGetInt32(out var v) &&
+                   v > 0 &&
+                   document.RootElement.TryGetProperty("rules", out var rules) &&
+                   rules.ValueKind == JsonValueKind.Array &&
+                   rules.EnumerateArray().All(rule => rule.ValueKind == JsonValueKind.Object);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
+            return false;
         }
     }
 

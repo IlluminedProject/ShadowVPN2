@@ -38,7 +38,7 @@ else:
     route = {
         "kind": 3,
         "targetId": primary_id,
-        "failureAction": {"block": 0, "local": 1, "backup": 2}[mode],
+        "failureAction": {"block": 0, "local": 1, "backup": 2}.get(mode, 0),
     }
     if mode == "backup":
         route["backupGroupId"] = backup_id
@@ -52,8 +52,14 @@ router = {
         {"id": exit_b, "name": "exit-b", "target": {"$type": "node", "nodeId": exit_b_node}},
     ],
     "groups": [primary, backup],
-    "rules": [],
+    "rules": ([{
+        "id": "55555555-5555-5555-5555-555555555555",
+        "name": "live-tools-exit-b",
+        "enabled": True,
+        "domains": ["tools"],
+        "route": {"kind": 2, "targetId": exit_b, "failureAction": 0},
+    }] if mode == "live" else []),
     "ruleSets": [],
-    "defaultRoute": route,
+    "defaultRoute": ({"kind": 3, "targetId": primary_id, "failureAction": 0} if mode == "live" else route),
 }
 json.dump({"router": router}, sys.stdout, separators=(",", ":"))

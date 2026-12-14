@@ -40,7 +40,7 @@ public sealed class RouterRouteCompilerTests {
         remoteOutbound.BindInterface.Should().Be("mesh999");
         remoteOutbound.Network.Should().Contain(["tcp", "udp"]);
         compiled.Outbounds.OfType<DirectOutboundConfig>().Should().Contain(outbound => outbound.RoutingMark == 77);
-        compiled.Selectors.Should().ContainKey("router-default");
+        compiled.Selectors.Should().Contain(selector => selector.Tag == "router-default");
         compiled.Final.Should().Be("router-default");
     }
 
@@ -72,10 +72,12 @@ public sealed class RouterRouteCompilerTests {
             DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local }
         };
         var compiled = Compile(router, local, remote);
-        compiled.Selectors.Values.Select(selector => selector.FailureAction).Should()
+        compiled.SelectorDefinitions.Values.Select(selector => selector.FailureAction).Should()
             .Contain([RouterFailureAction.Block, RouterFailureAction.Local]);
-        compiled.Selectors.Values.Select(selector => selector.RuleId).Should().Contain([firstRuleId, secondRuleId]);
-        compiled.Selectors.Values.All(selector => selector.CandidateExitIds.SequenceEqual([exitId])).Should().BeTrue();
+        compiled.SelectorDefinitions.Values.Select(selector => selector.RuleId).Should()
+            .Contain([firstRuleId, secondRuleId]);
+        compiled.SelectorDefinitions.Values.All(selector => selector.CandidateExitIds.SequenceEqual([exitId])).Should()
+            .BeTrue();
         compiled.ExitOutboundTags.Should().ContainKey(exitId);
         compiled.ExitOutboundTags.Values.Should().NotContain(RouterRouteCompiler.LocalTag);
         compiled.ExitOutboundTags.Keys.Should().NotContain(Guid.Empty);
@@ -294,7 +296,7 @@ public sealed class RouterRouteCompilerTests {
             new ConcurrentDictionary<string, RouterSelector>());
         probes.Should().ContainSingle();
         probes.Keys.Single().Should().Be(("https://probe.test/ping", 900, compiled.ExitOutboundTags[exitId]));
-        compiled.Selectors.Values.Select(selector => selector.RuleId).Should().Contain([firstId, secondId]);
+        compiled.SelectorDefinitions.Values.Select(selector => selector.RuleId).Should().Contain([firstId, secondId]);
     }
 
     [Fact]
@@ -340,9 +342,17 @@ public sealed class RouterRouteCompilerTests {
     }
 
     private static async Task CheckConfigAsync(RouterCompilation compiled, bool enabled) {
+        var baseRules = enabled
+            ? compiled.Rules.TakeWhile(rule => rule.Action != "sniff").ToList()
+            : compiled.Rules.ToList();
+        compiled.Outbounds.Should().NotContain(outbound => outbound is SelectorOutboundConfig);
         var config = new SingBoxConfig {
             Inbounds = compiled.Inbounds.ToList(), Outbounds = compiled.Outbounds.ToList(),
-            Route = new SingBoxRouteConfig { Rules = compiled.Rules.ToList(), Final = compiled.Final },
+            Route = new SingBoxRouteConfig {
+                Rules = baseRules,
+                RuleSet = [],
+                Final = enabled ? RouterRouteCompiler.BlockTag : compiled.Final
+            },
             Experimental = new SingBoxExperimentalConfig {
                 ClashApi = new SingBoxClashApiConfig {
                     ExternalController = "127.0.0.1:19090", Secret = "test-secret"
@@ -357,8 +367,9 @@ public sealed class RouterRouteCompilerTests {
                 JsonSerializer.Serialize(config, SingBoxService.SerializerOptions));
             using var process = Process.Start(new ProcessStartInfo("docker") {
                 ArgumentList = {
-                    "run", "--rm", "-v", $"{tempDirectory}:/config", "--entrypoint", "/usr/local/bin/sing-box",
-                    "shadowvpn2-singbox-lx-router-e2e:latest", "check", "-c", "/config/config.json"
+                    "run", "--rm", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "-v", $"{tempDirectory}:/config",
+                    "--entrypoint", "/usr/local/bin/sing-box",
+                    "shadowvpn2-router-smoke:local", "check", "-c", "/config/config.json"
                 },
                 RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
             })!;

@@ -17,6 +17,11 @@ public static class SingBoxRuntimeDiff {
     private static void Normalize(JsonNode json, SingBoxConfig config) {
         NormalizeSections(json["inbounds"]!.AsArray(), config.Inbounds);
         NormalizeSections(json["endpoints"]!.AsArray(), config.Endpoints);
+        if (config.Route != null && json["route"] is JsonObject route) {
+            route.Remove("rules");
+            route.Remove("final");
+            route.Remove("rule_set");
+        }
     }
 
     private static void NormalizeSections<T>(JsonArray nodes, IReadOnlyList<T> sections) {

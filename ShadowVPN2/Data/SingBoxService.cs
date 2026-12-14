@@ -54,6 +54,7 @@ public class SingBoxService(
     }
 
     public override async Task StartAsync(CancellationToken cancellationToken) {
+        _process.SetProcessStartedCallback(OnProxyStartedAsync);
         await InitializeModeAsync(cancellationToken);
         await base.StartAsync(cancellationToken);
     }
@@ -140,15 +141,33 @@ public class SingBoxService(
                 Secret = runtimeEndpoint.Secret
             };
             var runtimeCandidate = _process.GetRuntimeApplyCandidate(config);
-            if (runtimeCandidate != null &&
-                await TryApplyRuntimeAsync(config, runtimeCandidate, ct)) {
-                _process.MarkRuntimeApplied(config);
+            var routerExtension = _extensions.OfType<RouterSingBoxExtension>().FirstOrDefault();
+            var routerChanges = _process.IsRunning && routerExtension != null &&
+                                await routerExtension.HasRuntimeChangesAsync(ct);
+            if (runtimeCandidate != null) {
+                var runtimeApplied = await TryApplyRuntimeAsync(config, runtimeCandidate, ct);
+                if (runtimeApplied) {
+                    try {
+                        if (routerChanges) await routerExtension!.ApplyRuntimeDiffAsync(runtimeClient, ct);
+                        _process.MarkRuntimeApplied(config);
+                    }
+                    catch (Exception exception) {
+                        logger.LogWarning(exception, "Runtime configuration apply failed; falling back to restart");
+                        await _process.ApplyConfigAsync(config, ct);
+                    }
+                }
+                else await _process.ApplyConfigAsync(config, ct);
             }
             else await _process.ApplyConfigAsync(config, ct);
 
             foreach (var extension in _extensions) await extension.ApplyAsync(context, ct);
         }
         finally { _configurationGate.Release(); }
+    }
+
+    private async Task OnProxyStartedAsync(CancellationToken ct) {
+        var extension = _extensions.OfType<RouterSingBoxExtension>().FirstOrDefault();
+        if (extension != null) await extension.HydrateRuntimeAsync(runtimeClient, ct);
     }
 
     private async Task<bool>

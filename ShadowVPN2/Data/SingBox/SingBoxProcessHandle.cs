@@ -25,6 +25,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
     private string? _lastSuccessfulJson;
     private Process? _process;
     private Task _processExitTask = Task.CompletedTask;
+    private Func<CancellationToken, Task>? _processStartedAsync;
     private Task? _supervisorTask;
 
     internal SingBoxProcessHandle(ILogger logger, string binaryPath, AbsolutePath configDirectory)
@@ -84,6 +85,11 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
         if (stopError != null) throw stopError;
     }
 
+    public void SetProcessStartedCallback(Func<CancellationToken, Task> callback) {
+        ArgumentNullException.ThrowIfNull(callback);
+        _processStartedAsync = callback;
+    }
+
     /// <summary>
     ///     Returns the currently applied config JSON when the candidate differs
     ///     from it only in runtime-manageable sections (inbound users and wireguard
@@ -93,6 +99,9 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
     public SingBoxConfig? GetRuntimeApplyCandidate(SingBoxConfig config) {
         var applied = Volatile.Read(ref _appliedConfig);
         if (applied == null || !IsRunning) return null;
+        if (string.Equals(JsonSerializer.Serialize(applied, SingBoxService.SerializerOptions),
+                JsonSerializer.Serialize(config, SingBoxService.SerializerOptions),
+                StringComparison.Ordinal)) return applied;
         return SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, config) ? applied : null;
     }
 
@@ -305,6 +314,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
                 if (!process.HasExited) {
                     _processStarted?.Invoke();
+                    if (_processStartedAsync != null) await _processStartedAsync(ct).ConfigureAwait(false);
                     return;
                 }
             }

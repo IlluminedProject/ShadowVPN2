@@ -13,5 +13,5 @@ public sealed class SingBoxRouteRule {
     [JsonPropertyName("network")] public List<string>? Network { get; set; }
     [JsonPropertyName("rule_set")] public List<string>? RuleSet { get; set; }
     [JsonPropertyName("action")] public string Action { get; set; } = "route";
-    [JsonPropertyName("outbound")] public string Outbound { get; set; } = null!;
+    [JsonPropertyName("outbound")] public string? Outbound { get; set; }
 }

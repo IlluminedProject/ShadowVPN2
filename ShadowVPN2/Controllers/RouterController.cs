@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data;
 using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Infrastructure.Authentication;
@@ -12,7 +13,8 @@ namespace ShadowVPN2.Controllers;
 [Authorize(Policy = AppPermissions.Settings.View)]
 public sealed class RouterController(
     RouterSettingsService routerSettingsService,
-    RouterRuleSetSynchronizer ruleSetSynchronizer) : ControllerBase {
+    RouterRuleSetSynchronizer ruleSetSynchronizer,
+    SingBoxService singBoxService) : ControllerBase {
     [HttpGet]
     public Task<RouterSettingsResponse> Get(CancellationToken cancellationToken) =>
         routerSettingsService.GetAsync(cancellationToken);
@@ -37,7 +39,10 @@ public sealed class RouterController(
                 .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
                 .Distinct()
             : [];
-        return await ruleSetSynchronizer.SynchronizeAsync(settings.RuleSets, RouterSingBoxExtension.RuleSetDirectory,
+        var result = await ruleSetSynchronizer.SynchronizeAsync(settings.RuleSets,
+            RouterSingBoxExtension.RuleSetDirectory,
             requiredRuleSets, true, cancellationToken);
+        await singBoxService.RegenerateAndApplyConfigAsync(cancellationToken);
+        return result;
     }
 }

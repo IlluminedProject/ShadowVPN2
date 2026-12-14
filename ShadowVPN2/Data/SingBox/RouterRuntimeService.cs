@@ -121,7 +121,7 @@ public sealed class RouterRuntimeService(
         }
 
         var exitStatus = new Dictionary<Guid, RouterExitStatus>();
-        foreach (var selector in compiled.Selectors.Values) {
+        foreach (var selector in compiled.SelectorDefinitions.Values) {
             foreach (var exitId in selector.CandidateExitIds) {
                 var tag = compiled.ExitOutboundTags[exitId];
                 if (tag == RouterRouteCompiler.LocalTag || exitStatus.ContainsKey(exitId)) continue;
@@ -137,7 +137,7 @@ public sealed class RouterRuntimeService(
 
         var routeStatus = new List<RouterRouteStatus>();
 
-        foreach (var selector in compiled.Selectors.Values) {
+        foreach (var selector in compiled.SelectorDefinitions.Values) {
             var candidates = new List<(string Tag, int Delay)>();
             foreach (var tag in selector.CandidateTags.Distinct()) {
                 if (tag == RouterRouteCompiler.LocalTag) {
@@ -247,7 +247,7 @@ public sealed class RouterRuntimeService(
         RouterCompilation compilation, RouterConfiguration configuration,
         ConcurrentDictionary<string, RouterSelector> health) {
         var probes = new Dictionary<(string Url, int Timeout, string Tag), RouterSelector>();
-        foreach (var selector in compilation.Selectors.Values) {
+        foreach (var selector in compilation.SelectorDefinitions.Values) {
             Add(selector.CandidateTags, selector.Group);
             Add(selector.FallbackTags, selector.FallbackGroup);
 

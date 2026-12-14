@@ -44,6 +44,31 @@ public class SingBoxRuntimeDiffTests {
     }
 
     [Fact]
+    public void RouteRuleOrderAndSniffChanges_RequireRuntimeApplyOnly() {
+        var applied =
+            Config(
+                """{"outbounds":[{"type":"direct","tag":"router-local"}],"route":{"rules":[{"inbound":["router-relay-in"],"action":"route","outbound":"router-local"}],"rule_set":[],"final":"router-block"}}""");
+        var candidate =
+            Config(
+                """{"outbounds":[{"type":"direct","tag":"router-local"}],"route":{"rules":[{"inbound":["router-relay-in"],"action":"route","outbound":"router-local"},{"action":"sniff"},{"domain":["new.test"],"action":"route","outbound":"router-rule-new"}],"rule_set":[],"final":"router-block"}}""");
+        Assert.True(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, candidate));
+    }
+
+    [Fact]
+    public void NewConcreteOutboundOrRelayPortChange_RequiresRestart() {
+        var applied =
+            Config(
+                """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080}],"outbounds":[{"type":"direct","tag":"router-local"}],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+        var portChanged =
+            Config(
+                """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18081}],"outbounds":[{"type":"direct","tag":"router-local"}],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+        var outboundAdded = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080}],"outbounds":[{"type":"direct","tag":"router-local"},{"type":"direct","tag":"router-exit-new"}],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+        Assert.False(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, portChanged));
+        Assert.False(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, outboundAdded));
+    }
+
+    [Fact]
     public void TagChange_IsFullRestart() {
         var applied = """{"inbounds":[{"type":"hysteria2","tag":"a","users":[{"name":"x","password":"p"}]}]}""";
         var candidate = """{"inbounds":[{"type":"hysteria2","tag":"b","users":[{"name":"x","password":"p"}]}]}""";
