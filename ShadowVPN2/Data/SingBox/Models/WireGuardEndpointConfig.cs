@@ -3,9 +3,18 @@ using System.Text.Json.Serialization;
 namespace ShadowVPN2.Data.SingBox.Models;
 
 public class WireGuardEndpointConfig : EndpointConfig, IRuntimeManagedConfig {
-    [JsonPropertyName("system")] public bool System { get; set; } = false;
-    [JsonPropertyName("name")] public string Name { get; set; } = "";
-    [JsonPropertyName("mtu")] public int? Mtu { get; set; }
+    [JsonPropertyName("system")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? System { get; set; }
+
+    [JsonPropertyName("name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("mtu")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Mtu { get; set; }
+
     [JsonPropertyName("address")] public List<string> Address { get; set; } = new();
     [JsonPropertyName("private_key")] public string PrivateKey { get; set; } = null!;
     [JsonPropertyName("listen_port")] public int ListenPort { get; set; }
@@ -27,6 +36,38 @@ public class WireGuardEndpointConfig : EndpointConfig, IRuntimeManagedConfig {
     [JsonPropertyName("i4")] public string? I4 { get; set; }
     [JsonPropertyName("i5")] public string? I5 { get; set; }
 
+    [JsonPropertyName("header_protection_key")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HeaderProtectionKey { get; set; }
+
+    [JsonPropertyName("random_trailers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RandomTrailers { get; set; }
+
+    [JsonPropertyName("disable_cookies")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? DisableCookies { get; set; }
+
+    [JsonPropertyName("detour")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Detour { get; set; }
+
+    [JsonPropertyName("bind_interface")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? BindInterface { get; set; }
+
+    [JsonPropertyName("inet4_bind_address")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Inet4BindAddress { get; set; }
+
+    [JsonPropertyName("inet6_bind_address")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Inet6BindAddress { get; set; }
+
+    [JsonPropertyName("routing_mark")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? RoutingMark { get; set; }
+
     IReadOnlySet<string> IRuntimeManagedConfig.RuntimeManagedProperties { get; } =
         new HashSet<string>(StringComparer.Ordinal) { "peers" };
 }
@@ -37,9 +78,14 @@ public class WireGuardPeer {
     [JsonPropertyName("allowed_ips")] public List<string> AllowedIps { get; set; } = new();
 
     [JsonPropertyName("persistent_keepalive_interval")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? PersistentKeepaliveInterval { get; set; }
 
     [JsonPropertyName("address")] public string? Address { get; set; }
 
     [JsonPropertyName("port")] public int? Port { get; set; }
+
+    [JsonPropertyName("reserved")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? Reserved { get; set; }
 }

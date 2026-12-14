@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using AwesomeAssertions;
+using FluentValidation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -27,17 +28,28 @@ public sealed class RouterSettingsTests {
 
     [Fact]
     public void Router_exit_targets_round_trip_with_standard_type_discriminator() {
+        var wireGuard = new WarpWireGuardExitTarget {
+            AccountId = Guid.NewGuid(), Reserved = [1, 2, 3], AmneziaWg = new WarpAmneziaWgOptions { H1 = "1-3" }
+        };
+        var masque = new WarpMasqueExitTarget {
+            AccountId = Guid.NewGuid(), HttpVersion = WarpMasqueHttpVersion.H2, ServerName = "warp.example"
+        };
         var router = new RouterConfiguration {
             Exits = [
                 new RouterExit { Name = "node", Target = new NodeExitTarget { NodeId = Guid.NewGuid() } },
-                new RouterExit { Name = "direct", Target = new LocalDirectExitTarget { RoutingMark = 17 } }
+                new RouterExit { Name = "direct", Target = new LocalDirectExitTarget { RoutingMark = 17 } },
+                new RouterExit { Name = "wireguard", Target = wireGuard },
+                new RouterExit { Name = "masque", Target = masque }
             ]
         };
         var json = JsonSerializer.Serialize(router);
         var loaded = JsonSerializer.Deserialize<RouterConfiguration>(json)!;
         loaded.Exits[0].Target.Should().BeOfType<NodeExitTarget>();
         loaded.Exits[1].Target.Should().BeOfType<LocalDirectExitTarget>();
-        json.Should().Contain("\"$type\":\"node\"");
+        loaded.Exits[2].Target.Should().BeOfType<WarpWireGuardExitTarget>().Which.Should().BeEquivalentTo(wireGuard);
+        loaded.Exits[3].Target.Should().BeOfType<WarpMasqueExitTarget>().Which.Should().BeEquivalentTo(masque);
+        json.Should().Contain("\"$type\":\"node\"").And.Contain("\"$type\":\"local-direct\"")
+            .And.Contain("\"$type\":\"warp-wireguard\"").And.Contain("\"$type\":\"warp-masque\"");
     }
 
     [Fact]
@@ -137,6 +149,13 @@ public sealed class RouterSettingsTests {
         await fixture.InitializeAsync();
         using var store = await fixture.CreateStoreAsync();
         var expectedNodeId = Guid.NewGuid();
+        var wireGuard = new WarpWireGuardExitTarget {
+            NodeId = expectedNodeId, AccountId = Guid.NewGuid(), Reserved = [1, 2, 3],
+            AmneziaWg = new WarpAmneziaWgOptions { H1 = "1-3" }
+        };
+        var masque = new WarpMasqueExitTarget {
+            NodeId = expectedNodeId, AccountId = Guid.NewGuid(), HttpVersion = WarpMasqueHttpVersion.H3
+        };
         using (var session = store.OpenAsyncSession()) {
             await session.StoreAsync(new EntityGlobalConfiguration {
                 Router = new RouterConfiguration {
@@ -145,7 +164,9 @@ public sealed class RouterSettingsTests {
                         new RouterExit {
                             Name = "direct",
                             Target = new LocalDirectExitTarget { Inet4BindAddress = "192.0.2.10", RoutingMark = 23 }
-                        }
+                        },
+                        new RouterExit { Name = "wireguard", Target = wireGuard },
+                        new RouterExit { Name = "masque", Target = masque }
                     ]
                 }
             });
@@ -157,6 +178,9 @@ public sealed class RouterSettingsTests {
             await readSession.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
         loaded!.Router.Exits[0].Target.Should().BeOfType<NodeExitTarget>().Which.NodeId.Should().Be(expectedNodeId);
         loaded.Router.Exits[1].Target.Should().BeOfType<LocalDirectExitTarget>().Which.RoutingMark.Should().Be(23);
+        loaded.Router.Exits[2].Target.Should().BeOfType<WarpWireGuardExitTarget>().Which.Should()
+            .BeEquivalentTo(wireGuard);
+        loaded.Router.Exits[3].Target.Should().BeOfType<WarpMasqueExitTarget>().Which.Should().BeEquivalentTo(masque);
     }
 
     [RavenServerFact]
@@ -207,8 +231,12 @@ public sealed class RouterSettingsTests {
             new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
         var synchronizer = new RouterRuleSetSynchronizer(new EmptyHttpClientFactory(),
             NullLogger<RouterRuleSetSynchronizer>.Instance);
+        var warpAccountService = new WarpAccountService(store);
+
         var service =
-            new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer);
+            new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer,
+                warpAccountService);
+
         await service.UpdateAsync(new RouterSettingsRequest { Router = new RouterSettingsDto { Enabled = true } });
         var saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().NotBeNullOrWhiteSpace();
@@ -222,6 +250,103 @@ public sealed class RouterSettingsTests {
         saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().Be(username);
         saved.RouterSecrets.RelayPassword.Should().Be(password);
+    }
+
+    [RavenServerFact]
+    public async Task Router_service_validates_warp_accounts_before_persisting_exits() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var store = await fixture.CreateStoreAsync(timeout.Token);
+        using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        using var globalConfigurationService =
+            new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
+        var synchronizer = new RouterRuleSetSynchronizer(new EmptyHttpClientFactory(),
+            NullLogger<RouterRuleSetSynchronizer>.Instance);
+        var accounts = new WarpAccountService(store);
+        var service = new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer,
+            accounts);
+
+        var masqueAccount = new EntityWarpAccount {
+            Id = $"WarpAccounts/{Guid.NewGuid():D}",
+            Name = "MASQUE account",
+            AccountId = "test-masque-provider-id",
+            AccessToken = "test-masque-access-token",
+            WireGuardPrivateKey = "test-incomplete-wireguard-private-key",
+            MasquePrivateKey = "test-masque-private-key",
+            MasquePeerPublicKey = "test-masque-peer-key"
+        };
+        var wireGuardAccount = new EntityWarpAccount {
+            Id = $"WarpAccounts/{Guid.NewGuid():D}",
+            Name = "WireGuard account",
+            AccountId = "test-wireguard-provider-id",
+            AccessToken = "test-wireguard-access-token",
+            WireGuardPrivateKey = "test-wireguard-private-key",
+            WireGuardPeerPublicKey = "test-wireguard-peer-key",
+            MasquePrivateKey = "test-incomplete-masque-private-key"
+        };
+        var masqueAccountId = (await accounts.SaveAsync(masqueAccount, timeout.Token)).Id;
+        var wireGuardAccountId = (await accounts.SaveAsync(wireGuardAccount, timeout.Token)).Id;
+        string[] credentialValues = [
+            masqueAccount.AccountId, masqueAccount.AccessToken, masqueAccount.WireGuardPrivateKey,
+            masqueAccount.MasquePrivateKey, masqueAccount.MasquePeerPublicKey,
+            wireGuardAccount.AccountId, wireGuardAccount.AccessToken, wireGuardAccount.WireGuardPrivateKey,
+            wireGuardAccount.WireGuardPeerPublicKey, wireGuardAccount.MasquePrivateKey
+        ];
+        var nodeId = Guid.NewGuid();
+
+        await AssertRejectedAsync(WireGuardExit(Guid.Empty), "empty");
+        await AssertRejectedAsync(WireGuardExit(Guid.NewGuid()), "does not exist");
+        await AssertRejectedAsync(WireGuardExit(masqueAccountId), "WireGuard credentials");
+        await AssertRejectedAsync(MasqueExit(wireGuardAccountId), "MASQUE credentials");
+
+        using (var rejectedSession = store.OpenAsyncSession()) {
+            Assert.Null(await rejectedSession.LoadAsync<EntityGlobalConfiguration>(
+                EntityGlobalConfiguration.ConfigurationDocumentId, timeout.Token));
+        }
+
+        await UpdateAsync(WireGuardExit(wireGuardAccountId), MasqueExit(masqueAccountId));
+
+        using var readSession = store.OpenAsyncSession();
+        var saved = await readSession.LoadAsync<EntityGlobalConfiguration>(
+            EntityGlobalConfiguration.ConfigurationDocumentId, timeout.Token);
+        Assert.NotNull(saved);
+        Assert.Collection(saved.Router.Exits,
+            exit => Assert.Equal(wireGuardAccountId, Assert.IsType<WarpWireGuardExitTarget>(exit.Target).AccountId),
+            exit => Assert.Equal(masqueAccountId, Assert.IsType<WarpMasqueExitTarget>(exit.Target).AccountId));
+
+        RouterExit WireGuardExit(Guid accountId) {
+            return new RouterExit {
+                Name = "WARP WireGuard",
+                Target = new WarpWireGuardExitTarget {
+                    NodeId = nodeId, AccountId = accountId, EndpointAddress = "192.0.2.10", EndpointPort = 2408
+                }
+            };
+        }
+
+        RouterExit MasqueExit(Guid accountId) {
+            return new RouterExit {
+                Name = "WARP MASQUE",
+                Target = new WarpMasqueExitTarget {
+                    NodeId = nodeId, AccountId = accountId, EndpointAddress = "192.0.2.11", EndpointPort = 443
+                }
+            };
+        }
+
+        Task UpdateAsync(params List<RouterExit> exits) {
+            return service.UpdateAsync(new RouterSettingsRequest {
+                Router = new RouterSettingsDto { Enabled = true, Exits = exits }
+            }, timeout.Token);
+        }
+
+        async Task AssertRejectedAsync(RouterExit exit, string expectedError) {
+            var exception = await Assert.ThrowsAsync<ValidationException>(() => UpdateAsync(exit));
+            var failure = Assert.Single(exception.Errors);
+            Assert.Equal("Router.Exits[0].Target.AccountId", failure.PropertyName);
+            Assert.Contains(expectedError, failure.ErrorMessage);
+            foreach (var credential in credentialValues)
+                Assert.DoesNotContain(credential, exception.Message);
+        }
     }
 
     [Fact]

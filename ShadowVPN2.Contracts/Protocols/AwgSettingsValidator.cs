@@ -4,7 +4,7 @@ using FluentValidation;
 namespace ShadowVPN2.Contracts.Protocols;
 
 public sealed class AwgSettingsValidator : AbstractValidator<IAwgSettings> {
-    private const string HeaderMessage =
+    internal const string HeaderMessage =
         "{PropertyName} must be an integer between 0 and 4294967295 or an ascending min-max range within these bounds";
 
     private const string OverlapMessage = "{PropertyName} must not overlap another header range";
@@ -38,7 +38,7 @@ public sealed class AwgSettingsValidator : AbstractValidator<IAwgSettings> {
         return TryParseHeader(other, out var candidate) && range.Min <= candidate.Max && candidate.Min <= range.Max;
     }
 
-    private static bool TryParseHeader(string? value, out (uint Min, uint Max) range) {
+    internal static bool TryParseHeader(string? value, out (uint Min, uint Max) range) {
         range = default;
         if (value is null)
             return false;

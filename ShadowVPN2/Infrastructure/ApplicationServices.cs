@@ -99,6 +99,8 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<ProtocolSettingsService>();
         builder.Services.AddSingleton<RouterSettingsValidator>();
         builder.Services.AddSingleton<RouterSettingsService>();
+        builder.Services.AddSingleton<WarpAccountService>();
+
         builder.Services.AddSingleton<ProtocolDomainService>();
         builder.Services.AddSingleton<ClusterSettingsService>();
         builder.Services.AddSingleton<NodeService>();

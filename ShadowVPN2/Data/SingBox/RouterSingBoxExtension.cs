@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Routing;
@@ -16,7 +17,8 @@ public sealed class RouterSingBoxExtension(
     SingBoxRuntimeEndpoint runtimeEndpoint,
     RouterRouteCompiler compiler,
     RouterRuntimeService runtimeService,
-    RouterRuleSetSynchronizer ruleSetSynchronizer) : ISingBoxExtension {
+    RouterRuleSetSynchronizer ruleSetSynchronizer,
+    WarpAccountService warpAccountService) : ISingBoxExtension {
     public const string RuleSetDirectory = "/data/router/rulesets";
     private RouterCompilation? appliedCompilation;
     private RouterConfiguration? appliedRouter;
@@ -46,7 +48,13 @@ public sealed class RouterSingBoxExtension(
                 cancellationToken: cancellationToken);
         }
 
-        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes,
+        var warpAccountIds = router.Exits.Select(exit => exit.Target).Select(target => target switch {
+            WarpWireGuardExitTarget wireGuard => wireGuard.AccountId,
+            WarpMasqueExitTarget masque => masque.AccountId,
+            _ => Guid.Empty
+        }).Where(id => id != Guid.Empty).Distinct();
+        var warpAccounts = await warpAccountService.LoadAsync(warpAccountIds, cancellationToken);
+        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes, warpAccounts,
             global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword, runtimeEndpoint.ProbePort,
             runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);
 
@@ -61,6 +69,7 @@ public sealed class RouterSingBoxExtension(
         }
 
         context.Config.Inbounds.AddRange(compilation.Inbounds);
+        context.Config.Endpoints.AddRange(compilation.Endpoints);
         context.Config.Outbounds.AddRange(compilation.Outbounds);
         context.Config.Route ??= new SingBoxRouteConfig();
         context.Config.Route.Rules.Clear();

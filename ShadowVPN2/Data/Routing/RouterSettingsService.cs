@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
 using FluentValidation;
+using FluentValidation.Results;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Protocols;
 using ShadowVPN2.Data.SingBox;
+using ShadowVPN2.Entities.Routing;
 using EntityRouterConfiguration = ShadowVPN2.Entities.Routing.RouterConfiguration;
 
 namespace ShadowVPN2.Data.Routing;
@@ -10,7 +12,8 @@ namespace ShadowVPN2.Data.Routing;
 public sealed class RouterSettingsService(
     GlobalConfigurationService globalConfigurationService,
     RouterSettingsValidator validator,
-    RouterRuleSetSynchronizer ruleSetSynchronizer) {
+    RouterRuleSetSynchronizer ruleSetSynchronizer,
+    WarpAccountService warpAccountService) {
     public async Task<RouterSettingsResponse> GetAsync(CancellationToken cancellationToken = default) {
         var configuration = await globalConfigurationService.GetAsync(cancellationToken);
         return new RouterSettingsResponse {
@@ -29,6 +32,7 @@ public sealed class RouterSettingsService(
     public async Task UpdateAsync(RouterSettingsRequest request, CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(request);
         await validator.ValidateAndThrowAsync(request, cancellationToken);
+        await ValidateWarpAccountsAsync(request, cancellationToken);
         var requiredRuleSets = request.Router.Enabled
             ? request.Router.Rules.Where(rule => rule.Enabled)
                 .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
@@ -61,6 +65,40 @@ public sealed class RouterSettingsService(
             };
             GlobalConfigurationValidator.Validate(configuration);
         }, cancellationToken);
+    }
+
+    private async Task ValidateWarpAccountsAsync(RouterSettingsRequest request, CancellationToken cancellationToken) {
+        var warpExits = request.Router.Exits
+            .Select((exit, index) => (exit, index))
+            .Where(item => item.exit.Target is WarpWireGuardExitTarget or WarpMasqueExitTarget)
+            .ToList();
+        if (warpExits.Count == 0) return;
+
+        var accountIds = warpExits.Select(item => item.exit.Target switch {
+            WarpWireGuardExitTarget target => target.AccountId,
+            WarpMasqueExitTarget target => target.AccountId,
+            _ => Guid.Empty
+        }).Distinct();
+        var accounts = await warpAccountService.LoadAsync(accountIds, cancellationToken);
+        var failures = new List<ValidationFailure>();
+
+        foreach (var (exit, index) in warpExits) {
+            var (accountId, protocol, hasCredentials) = exit.Target switch {
+                WarpWireGuardExitTarget target => (target.AccountId, "WireGuard",
+                    (Func<EntityWarpAccount, bool>)(account => account.HasWireGuard)),
+                WarpMasqueExitTarget target => (target.AccountId, "MASQUE", account => account.HasMasque),
+                _ => throw new InvalidOperationException()
+            };
+            var property = $"Router.Exits[{index}].Target.AccountId";
+            if (!accounts.TryGetValue(accountId, out var account))
+                failures.Add(new ValidationFailure(property, "WARP account does not exist"));
+            else if (!hasCredentials(account)) {
+                failures.Add(new ValidationFailure(property,
+                    $"WARP account does not contain {protocol} credentials"));
+            }
+        }
+
+        if (failures.Count > 0) throw new ValidationException(failures);
     }
 
     private static string GenerateSecret() {

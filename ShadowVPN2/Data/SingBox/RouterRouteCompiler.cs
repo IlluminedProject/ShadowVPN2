@@ -13,9 +13,11 @@ public sealed class RouterRouteCompiler {
     public const string ProbeInboundTag = "router-probe-in";
 
     public RouterCompilation Compile(RouterConfiguration router, Guid localNodeId,
-        IReadOnlyList<EntityClusterNode> nodes, string? relayUsername, string? relayPassword,
+        IReadOnlyList<EntityClusterNode> nodes, IReadOnlyDictionary<Guid, EntityWarpAccount> warpAccounts,
+        string? relayUsername, string? relayPassword,
         int probePort, string processSecret, Func<string, string?> interfaceForAddress, string ruleSetDirectory) {
         var outbounds = new List<OutboundConfig>();
+        var endpoints = new List<EndpointConfig>();
         var rules = new List<SingBoxRouteRule>();
         var runtimeSelectors = new List<SelectorOutboundConfig>();
         var selectors = new Dictionary<string, RouterSelectorDefinition>();
@@ -24,7 +26,9 @@ public sealed class RouterRouteCompiler {
         var groups = router.Groups.ToDictionary(group => group.Id);
         var exits = router.Exits.ToDictionary(exit => exit.Id);
         var nodeById = nodes.ToDictionary(node => node.NodeId);
-        if (!router.Enabled) return new RouterCompilation([], [], [], [], selectors, exitTags, [], null);
+        var ownerRelayRoutes = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        if (!router.Enabled) return new RouterCompilation([], [], [], [], [], selectors, exitTags, []);
         var localNode = nodeById.GetValueOrDefault(localNodeId)
                         ?? throw new InvalidOperationException("Local cluster node is missing");
         if (string.IsNullOrWhiteSpace(relayUsername) || string.IsNullOrWhiteSpace(relayPassword))
@@ -57,9 +61,28 @@ public sealed class RouterRouteCompiler {
             _ => BuildRouteTarget(effectiveDefault, "router-default", null)
         };
 
+        foreach (var exitId in GetClusterUsedExitIds()) {
+            if (!exits.TryGetValue(exitId, out var exit)) continue;
+            switch (exit.Target) {
+                case WarpWireGuardExitTarget wireGuard when wireGuard.NodeId == localNodeId:
+                    AddLocalWireGuard(exit, wireGuard);
+                    break;
+                case WarpMasqueExitTarget masque when masque.NodeId == localNodeId:
+                    AddLocalMasque(exit, masque);
+                    break;
+            }
+        }
+
         var usedRuleSetIds = applicableRules
             .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
             .ToHashSet();
+        foreach (var (username, outbound) in ownerRelayRoutes.OrderBy(item => item.Key, StringComparer.Ordinal)) {
+            relayInbound.Users.Add(new SocksUserConfig { Username = username, Password = relayPassword });
+            rules.Add(new SingBoxRouteRule {
+                Inbound = [RelayInboundTag], AuthUser = [username], Action = "route", Outbound = outbound
+            });
+        }
+
         rules.Add(new SingBoxRouteRule { Inbound = [RelayInboundTag], Action = "route", Outbound = LocalTag });
         var probeTags = exitTags.Values
             .Where(tag => tag != LocalTag && tag != BlockTag)
@@ -100,7 +123,7 @@ public sealed class RouterRouteCompiler {
             return order != 0 ? order : StringComparer.Ordinal.Compare(left.Tag, right.Tag);
         });
 
-        return new RouterCompilation(outbounds, rules,
+        return new RouterCompilation(outbounds, endpoints, rules,
             probeInbound == null ? [relayInbound] : [relayInbound, probeInbound], runtimeSelectors, selectors,
             exitTags, ruleSets, defaultTag);
 
@@ -119,19 +142,21 @@ public sealed class RouterRouteCompiler {
             string tag;
             if (exit.Target is LocalDirectExitTarget direct) tag = AddDirect($"router-exit-{exit.Id:N}", direct);
             else if (exit.Target is NodeExitTarget target && nodeById.TryGetValue(target.NodeId, out var node)) {
-                if (node.NodeId == localNodeId) tag = LocalTag;
-                else {
-                    tag = $"router-exit-{exit.Id:N}";
-                    var bindInterface = localInterface ?? interfaceForAddress(localNode.AwgMeshIp);
-                    if (string.IsNullOrWhiteSpace(bindInterface))
-                        throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
-                    if (outbounds.All(item => item.Tag != tag)) {
-                        outbounds.Add(new SocksOutboundConfig {
-                            Tag = tag, Server = node.AwgMeshIp, ServerPort = router.RelayPort,
-                            Username = relayUsername, Password = relayPassword, BindInterface = bindInterface
-                        });
-                    }
-                }
+                tag = node.NodeId == localNodeId
+                    ? LocalTag
+                    : AddRemoteRelay(exit, node, relayUsername);
+            }
+            else if (exit.Target is WarpWireGuardExitTarget wireGuard &&
+                     nodeById.TryGetValue(wireGuard.NodeId, out var wireGuardNode)) {
+                tag = wireGuardNode.NodeId == localNodeId
+                    ? AddLocalWireGuard(exit, wireGuard)
+                    : AddRemoteRelay(exit, wireGuardNode, $"router-exit-{exit.Id:N}");
+            }
+            else if (exit.Target is WarpMasqueExitTarget masque &&
+                     nodeById.TryGetValue(masque.NodeId, out var masqueNode)) {
+                tag = masqueNode.NodeId == localNodeId
+                    ? AddLocalMasque(exit, masque)
+                    : AddRemoteRelay(exit, masqueNode, $"router-exit-{exit.Id:N}");
             }
             else throw new InvalidOperationException($"Router exit {exit.Name} references an unavailable node");
 
@@ -139,6 +164,107 @@ public sealed class RouterRouteCompiler {
             if (!exitsByTag.TryGetValue(tag, out var ids)) exitsByTag[tag] = ids = [];
             ids.Add(exit.Id);
             return tag;
+        }
+
+        string AddRemoteRelay(RouterExit exit, EntityClusterNode node, string username) {
+            var tag = $"router-exit-{exit.Id:N}";
+            var bindInterface = localInterface ?? interfaceForAddress(localNode.AwgMeshIp);
+            if (string.IsNullOrWhiteSpace(bindInterface))
+                throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
+            if (outbounds.All(item => item.Tag != tag)) {
+                outbounds.Add(new SocksOutboundConfig {
+                    Tag = tag, Server = node.AwgMeshIp, ServerPort = router.RelayPort,
+                    Username = username, Password = relayPassword, BindInterface = bindInterface,
+                    Network = ["tcp", "udp"]
+                });
+            }
+
+            return tag;
+        }
+
+        string AddLocalWireGuard(RouterExit exit, WarpWireGuardExitTarget target) {
+            var tag = $"router-exit-{exit.Id:N}";
+            if (endpoints.All(item => item.Tag != tag)) {
+                var account = GetWarpAccount(exit, target.AccountId);
+                if (!account.HasWireGuard) {
+                    throw new InvalidOperationException(
+                        $"WARP account for exit {exit.Name} has no WireGuard credentials");
+                }
+
+                var awg = target.AmneziaWg;
+                endpoints.Add(new WireGuardEndpointConfig {
+                    Tag = tag,
+                    System = false,
+                    Mtu = target.Mtu,
+                    Address = WarpAddresses(account.WireGuardIpv4, account.WireGuardIpv6),
+                    PrivateKey = account.WireGuardPrivateKey!,
+                    Peers = [
+                        new WireGuardPeer {
+                            Address = target.EndpointAddress, Port = target.EndpointPort,
+                            PublicKey = account.WireGuardPeerPublicKey!, AllowedIps = ["0.0.0.0/0", "::/0"],
+                            PersistentKeepaliveInterval = 25,
+                            Reserved = (target.Reserved ?? account.WireGuardReserved)?.Select(value => (int)value)
+                                .ToArray()
+                        }
+                    ],
+                    Detour = target.DetourExitId.HasValue ? AddExit(GetExit(target.DetourExitId.Value)) : null,
+                    Inet4BindAddress = target.Inet4BindAddress, Inet6BindAddress = target.Inet6BindAddress,
+                    RoutingMark = target.RoutingMark,
+                    Jc = awg?.Jc, Jmin = awg?.Jmin, Jmax = awg?.Jmax,
+                    S1 = awg?.S1, S2 = awg?.S2, S3 = awg?.S3, S4 = awg?.S4,
+                    H1 = awg?.H1, H2 = awg?.H2, H3 = awg?.H3, H4 = awg?.H4,
+                    I1 = awg?.I1, I2 = awg?.I2, I3 = awg?.I3, I4 = awg?.I4, I5 = awg?.I5,
+                    HeaderProtectionKey = awg?.HeaderProtectionKey,
+                    RandomTrailers = awg?.RandomTrailers, DisableCookies = awg?.DisableCookies
+                });
+            }
+
+            ownerRelayRoutes[tag] = tag;
+            return tag;
+        }
+
+        string AddLocalMasque(RouterExit exit, WarpMasqueExitTarget target) {
+            var tag = $"router-exit-{exit.Id:N}";
+            if (outbounds.All(item => item.Tag != tag)) {
+                var account = GetWarpAccount(exit, target.AccountId);
+                if (!account.HasMasque)
+                    throw new InvalidOperationException($"WARP account for exit {exit.Name} has no MASQUE credentials");
+                outbounds.Add(new MasqueOutboundConfig {
+                    Tag = tag, Server = target.EndpointAddress, ServerPort = target.EndpointPort,
+                    VHttp = target.HttpVersion switch {
+                        WarpMasqueHttpVersion.H3 => "h3",
+                        WarpMasqueHttpVersion.H2 => "h2",
+                        WarpMasqueHttpVersion.Auto => "auto",
+                        _ => throw new InvalidOperationException(
+                            $"Unsupported MASQUE HTTP version {target.HttpVersion}")
+                    },
+                    PrivateKey = account.MasquePrivateKey!, PublicKey = account.MasquePeerPublicKey!,
+                    Ip = account.MasqueIpv4, Ipv6 = account.MasqueIpv6, Mtu = target.Mtu,
+                    Tls = new ClientTlsConfig { Enabled = true, ServerName = target.ServerName },
+                    Detour = target.DetourExitId.HasValue ? AddExit(GetExit(target.DetourExitId.Value)) : null,
+                    Inet4BindAddress = target.Inet4BindAddress, Inet6BindAddress = target.Inet6BindAddress,
+                    RoutingMark = target.RoutingMark
+                });
+            }
+
+            ownerRelayRoutes[tag] = tag;
+            return tag;
+        }
+
+        EntityWarpAccount GetWarpAccount(RouterExit exit, Guid accountId) {
+            return warpAccounts.TryGetValue(accountId, out var account)
+                ? account
+                : throw new InvalidOperationException(
+                    $"Router exit {exit.Name} references unavailable WARP account {accountId}");
+        }
+
+        static List<string> WarpAddresses(string? ipv4, string? ipv6) {
+            var addresses = new List<string>(2);
+            if (!string.IsNullOrWhiteSpace(ipv4))
+                addresses.Add(ipv4.Contains('/') ? ipv4 : ipv4 + "/32");
+            if (!string.IsNullOrWhiteSpace(ipv6))
+                addresses.Add(ipv6.Contains('/') ? ipv6 : ipv6 + "/128");
+            return addresses;
         }
 
         string BuildRouteTarget(RouterRoute route, string selectorTag, Guid? ruleId) {
@@ -180,6 +306,30 @@ public sealed class RouterRouteCompiler {
             selectors[selectorTag] = new RouterSelectorDefinition(ruleId, selectorTag, candidates,
                 candidateIds, fallback, route.FailureAction, targetGroup, fallbackGroup, exitGroups, outboundExitIds);
             return selectorTag;
+        }
+
+        HashSet<Guid> GetClusterUsedExitIds() {
+            var result = new HashSet<Guid>();
+            AddRoute(router.DefaultRoute);
+            foreach (var item in router.NodeDefaultRoutes) AddRoute(item.Route);
+            foreach (var rule in router.Rules.Where(rule => rule.Enabled)) AddRoute(rule.Route);
+            return result;
+
+            void AddRoute(RouterRoute route) {
+                if (route.Kind == RouterRouteKind.Exit && route.TargetId.HasValue)
+                    result.Add(route.TargetId.Value);
+                else if (route.Kind == RouterRouteKind.Group && route.TargetId.HasValue &&
+                         groups.TryGetValue(route.TargetId.Value, out var group)) {
+                    foreach (var id in group.ExitIds)
+                        result.Add(id);
+                }
+
+                if (route.FailureAction == RouterFailureAction.BackupGroup && route.BackupGroupId.HasValue &&
+                    groups.TryGetValue(route.BackupGroupId.Value, out var backup)) {
+                    foreach (var id in backup.ExitIds)
+                        result.Add(id);
+                }
+            }
         }
 
         RouterExit GetExit(Guid id) {

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using FluentValidation;
+using ShadowVPN2.Contracts.Protocols;
 
 namespace ShadowVPN2.Contracts.Routing;
 
@@ -18,15 +19,21 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleForEach(x => x.Router.Exits).NotNull().WithMessage("Exit entries cannot be null").ChildRules(exit => {
                 exit.RuleFor(x => x.Id).NotEmpty();
                 exit.RuleFor(x => x.Name).NotEmpty();
-                exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required");
+                exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required")
+                    .SetInheritanceValidator(validators => {
+                        validators.Add(CreateWireGuardValidator());
+                        validators.Add(CreateMasqueValidator());
+                    });
                 exit.When(x => x.Target is not null, () => exit.RuleFor(x => x.Target).Must(target => target switch {
                     NodeExitTarget node => node.NodeId != Guid.Empty,
                     LocalDirectExitTarget direct => IsAddress(direct.Inet4BindAddress, AddressFamily.InterNetwork) &&
                                                     IsAddress(direct.Inet6BindAddress, AddressFamily.InterNetworkV6),
+                    WarpWireGuardExitTarget or WarpMasqueExitTarget => true,
                     _ => false
                 }).WithMessage("Exit target must contain a valid node ID or valid IPv4/IPv6 bind addresses"));
             });
-            RuleFor(x => x.Router.Exits).Must(UniqueExits).WithMessage("Exit IDs must be unique and non-empty");
+            RuleFor(x => x.Router.Exits).Must(UniqueExits).WithMessage("Exit IDs must be unique and non-empty")
+                .DependentRules(() => RuleFor(x => x.Router.Exits).Custom(ValidateDetours));
             RuleFor(x => x.Router.Groups).NotNull().WithMessage("Groups collection is required");
             RuleForEach(x => x.Router.Groups).NotNull().WithMessage("Group entries cannot be null")
                 .ChildRules(group => {
@@ -141,6 +148,93 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleFor(x => x.Router.DefaultRoute).Must((request, route) => RouteResolves(request.Router, route))
                 .WithMessage("Default route targets and backup groups must refer to configured exits or groups");
         });
+    }
+
+    private static InlineValidator<WarpWireGuardExitTarget> CreateWireGuardValidator() {
+        var validator = new InlineValidator<WarpWireGuardExitTarget>();
+        validator.RuleFor(x => x.NodeId).NotEmpty();
+        validator.RuleFor(x => x.AccountId).NotEmpty();
+        validator.RuleFor(x => x.EndpointAddress).NotEmpty();
+        validator.RuleFor(x => x.EndpointPort).InclusiveBetween(1, 65535);
+        validator.RuleFor(x => x.Mtu).InclusiveBetween(1280, 1500);
+        validator.RuleFor(x => x.Reserved).Must(bytes => bytes is null or { Length: 3 })
+            .WithMessage("WireGuard reserved field must contain exactly three bytes");
+        validator.RuleFor(x => x.Inet4BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetwork));
+        validator.RuleFor(x => x.Inet6BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetworkV6));
+        validator.RuleFor(x => x.AmneziaWg!).SetValidator(new AwgSettingsValidator());
+        validator.RuleFor(x => x.AmneziaWg!).ChildRules(awg =>
+            awg.RuleFor(x => x.Jmax)
+                .Must((options, max) => !max.HasValue || !options.Jmin.HasValue || options.Jmin <= max)
+                .WithMessage("Jmax must be greater than or equal to Jmin"));
+        return validator;
+    }
+
+    private static InlineValidator<WarpMasqueExitTarget> CreateMasqueValidator() {
+        var validator = new InlineValidator<WarpMasqueExitTarget>();
+        validator.RuleFor(x => x.NodeId).NotEmpty();
+        validator.RuleFor(x => x.AccountId).NotEmpty();
+        validator.RuleFor(x => x.EndpointAddress).NotEmpty();
+        validator.RuleFor(x => x.EndpointPort).InclusiveBetween(1, 65535);
+        validator.RuleFor(x => x.Mtu).InclusiveBetween(1280, 1500);
+        validator.RuleFor(x => x.HttpVersion).IsInEnum();
+        validator.RuleFor(x => x.Inet4BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetwork));
+        validator.RuleFor(x => x.Inet6BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetworkV6));
+        return validator;
+    }
+
+
+    private static void ValidateDetours(List<RouterExit> exits, ValidationContext<RouterSettingsRequest> context) {
+        if (!exits.Exists(exit => GetDetourExitId(exit.Target).HasValue)) return;
+
+        var exitIndices = new Dictionary<Guid, int>(exits.Count);
+        for (var index = 0; index < exits.Count; index++)
+            exitIndices.Add(exits[index].Id, index);
+
+        var visitedOn = new int[exits.Count];
+        for (var start = 0; start < exits.Count; start++) {
+            // Revisiting an exit during this traversal closes a cycle. Other visited exits were already checked.
+            var traversal = start + 1;
+            var current = start;
+            while (visitedOn[current] == 0 && GetDetourExitId(exits[current].Target) is { } detourId) {
+                visitedOn[current] = traversal;
+                if (!exitIndices.TryGetValue(detourId, out var next)) {
+                    context.AddFailure($"Router.Exits[{current}].Target.DetourExitId", "Detour exit must exist");
+                    break;
+                }
+
+                var detour = exits[next].Target;
+                var error = next == current
+                    ? "Detour exit cannot refer to itself"
+                    : detour is not LocalDirectExitTarget && GetNodeId(detour) != GetNodeId(exits[current].Target)
+                        ? "Detour exit must be on the same node or be a local direct exit"
+                        : visitedOn[next] == traversal
+                            ? "Detour exits cannot form a cycle"
+                            : null;
+                if (error is not null) {
+                    context.AddFailure($"Router.Exits[{current}].Target.DetourExitId", error);
+                    break;
+                }
+
+                current = next;
+            }
+        }
+    }
+
+    private static Guid? GetDetourExitId(RouterExitTarget target) {
+        return target switch {
+            WarpWireGuardExitTarget wireGuard => wireGuard.DetourExitId,
+            WarpMasqueExitTarget masque => masque.DetourExitId,
+            _ => null
+        };
+    }
+
+    private static Guid? GetNodeId(RouterExitTarget target) {
+        return target switch {
+            NodeExitTarget node => node.NodeId,
+            WarpWireGuardExitTarget wireGuard => wireGuard.NodeId,
+            WarpMasqueExitTarget masque => masque.NodeId,
+            _ => null
+        };
     }
 
     private static bool RouteResolves(RouterSettingsDto? settings, RouterRoute? route) {
