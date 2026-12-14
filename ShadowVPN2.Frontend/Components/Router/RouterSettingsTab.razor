@@ -1,0 +1,21 @@
+<section class="border rounded p-3 p-md-4" aria-labelledby="router-settings-title">
+    <h2 id="router-settings-title" class="h5 mb-3">Router settings</h2>
+    <div class="row g-3">
+        <div class="col-md-4 field">
+            <label class="form-label" for="router-relay-port">Relay SOCKS5 port</label>
+            <InputNumber id="router-relay-port" class="form-control" aria-describedby="router-relay-hint" @bind-Value="Model.RelayPort"/>
+            <div id="router-relay-hint" class="form-text">Port used for SOCKS5 relay traffic between nodes.</div>
+            <ValidationMessage For="() => Model.RelayPort"/>
+        </div>
+        <div class="col-md-8 field">
+            <label class="form-label" for="router-default-probe">Default probe URL</label>
+            <InputText id="router-default-probe" class="form-control" aria-describedby="router-probe-hint" @bind-Value="Model.DefaultProbeUrl"/>
+            <div id="router-probe-hint" class="form-text">Health-check URL for groups without a probe URL override.</div>
+            <ValidationMessage For="() => Model.DefaultProbeUrl"/>
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public RouterSettingsDto Model { get; set; } = new();
+}

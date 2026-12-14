@@ -1,0 +1,62 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<dialog @ref="_element" class="router-drawer" aria-labelledby="@_titleId">
+    <div class="drawer-layout">
+        <header class="drawer-header">
+            <h2 class="h5 mb-0 text-break" id="@_titleId">@Title</h2>
+            <button type="button" class="btn btn-outline-secondary" aria-label="Close editor" @onclick="OnClose">×</button>
+        </header>
+        <div class="drawer-body">@ChildContent</div>
+        <footer class="drawer-footer">
+            @if (DeleteText is not null)
+            {
+                <button type="button" class="btn btn-outline-danger" @onclick="OnDelete">@DeleteText</button>
+            }
+            <button type="button" class="btn btn-primary ms-auto" @onclick="OnClose">Done</button>
+        </footer>
+    </div>
+</dialog>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public RenderFragment ChildContent { get; set; } = default!;
+    [Parameter] public string? DeleteText { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnDelete { get; set; }
+
+    private readonly string _titleId = $"router-drawer-{Guid.NewGuid():N}";
+    private ElementReference _element;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<RouterDrawer>? _reference;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/js/app-dialog.js");
+        _reference = DotNetObjectReference.Create(this);
+        await _module.InvokeVoidAsync("open", _element, _reference, false, true);
+    }
+
+    [JSInvokable]
+    public Task CancelAsync() => OnClose.InvokeAsync();
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_module is not null)
+            {
+                await _module.InvokeVoidAsync("dispose", _element);
+                await _module.DisposeAsync();
+            }
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        finally
+        {
+            _reference?.Dispose();
+        }
+    }
+}

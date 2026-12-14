@@ -15,7 +15,12 @@ public sealed class RouterPageTests {
 
         Assert.Equal("/admin/router", route.Template);
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterRulesTab)));
-        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterExitsAndGroupsTab)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterExitsTab)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterGroupsTab)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterRuleSetsTab)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterSettingsTab)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterDrawer)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterRuleDrawer)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterStatusTab)));
     }
 
@@ -64,5 +69,28 @@ public sealed class RouterPageTests {
         Assert.Equal(RouterRouteKind.Block, reset.NodeDefaultRoutes[0].Route.Kind);
         Assert.NotSame(router.Rules[0].NodeIds, reset.Rules[0].NodeIds);
         Assert.NotSame(router.NodeDefaultRoutes[0].Route, reset.NodeDefaultRoutes[0].Route);
+
+        reset.Rules[0].NodeIds.Clear();
+        reset.NodeDefaultRoutes[0].Route.Kind = RouterRouteKind.Local;
+        var secondReset = state.Reset();
+        Assert.Equal([nodeId], secondReset.Rules[0].NodeIds);
+        Assert.Equal(RouterRouteKind.Block, secondReset.NodeDefaultRoutes[0].Route.Kind);
+    }
+
+    [Theory]
+    [InlineData(0, 2, true, "BCA")]
+    [InlineData(2, 0, true, "CAB")]
+    [InlineData(0, 1, true, "BAC")]
+    [InlineData(2, 1, true, "ACB")]
+    [InlineData(-1, 0, false, "ABC")]
+    [InlineData(3, 0, false, "ABC")]
+    [InlineData(0, -1, false, "ABC")]
+    [InlineData(0, 3, false, "ABC")]
+    [InlineData(1, 1, false, "ABC")]
+    public void Rule_reordering_preserves_other_rules(int from, int to, bool moved, string order) {
+        List<RouterRule> rules = [new() { Name = "A" }, new() { Name = "B" }, new() { Name = "C" }];
+
+        Assert.Equal(moved, RouterRulesTab.TryReorder(rules, from, to));
+        Assert.Equal(order, string.Concat(rules.Select(rule => rule.Name)));
     }
 }

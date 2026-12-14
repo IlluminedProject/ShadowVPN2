@@ -1,0 +1,153 @@
+<section aria-label="Router exits">
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+        <div>
+            <h2 class="h4 mb-1">Exits</h2>
+            <p class="text-body-secondary mb-0">Local direct and remote node egress targets.</p>
+        </div>
+        <button class="btn btn-outline-primary" type="button" @onclick="Add">Add exit</button>
+    </div>
+
+    <div class="table-responsive router-entity-table">
+        <table class="table align-middle">
+            <thead><tr><th scope="col">Exit</th><th scope="col">Type</th><th scope="col">Target</th><th scope="col">Usage</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <tbody>
+            @foreach (var exit in Model.Exits)
+            {
+                <tr @key="exit.Id">
+                    <th scope="row">@exit.Name</th>
+                    <td>@(exit.Target is LocalDirectExitTarget ? "Local direct" : "Node exit")</td>
+                    <td>@ExitSummary(exit)</td>
+                    <td>@ExitUsage(exit)</td>
+                    <td><button class="btn btn-sm btn-outline-primary" type="button" @onclick="() => _editing = exit">Edit</button></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+@if (_editing is not null)
+{
+    <RouterDrawer Title="Edit router exit" OnClose="Close" DeleteText="Delete" OnDelete="() => _pendingDelete = _editing">
+        <div class="row g-3">
+            <div class="col-md-6 field">
+                <label class="form-label" for="exit-name">Name</label>
+                <InputText id="exit-name" class="form-control" @bind-Value="_editing.Name" @bind-Value:after="Notify" />
+            </div>
+            <div class="col-md-6 field">
+                <label class="form-label" for="exit-kind">Type</label>
+                <select id="exit-kind" class="form-select" value="@(_editing.Target is LocalDirectExitTarget ? "local" : "node")"
+                        @onchange="ChangeKind">
+                    <option value="node">Node exit</option>
+                    <option value="local">Local direct</option>
+                </select>
+            </div>
+
+            @if (_editing.Target is NodeExitTarget target)
+            {
+                <div class="col-12 field">
+                    <label class="form-label" for="exit-node">Node</label>
+                    <InputSelect id="exit-node" class="form-select" @bind-Value="target.NodeId" @bind-Value:after="Notify">
+                        <option value="@Guid.Empty">Select node</option>
+                        @foreach (var node in Nodes)
+                        {
+                            <option value="@node.NodeId">@node.Name</option>
+                        }
+                    </InputSelect>
+                </div>
+            }
+            else if (_editing.Target is LocalDirectExitTarget direct)
+            {
+                <div class="col-md-6 field">
+                    <label class="form-label" for="exit-ipv4">IPv4 bind address</label>
+                    <InputText id="exit-ipv4" class="form-control" @bind-Value="direct.Inet4BindAddress" @bind-Value:after="Notify" />
+                    <div class="form-text">Leave blank to use the system default IPv4 route.</div>
+                </div>
+                <div class="col-md-6 field">
+                    <label class="form-label" for="exit-ipv6">IPv6 bind address</label>
+                    <InputText id="exit-ipv6" class="form-control" @bind-Value="direct.Inet6BindAddress" @bind-Value:after="Notify" />
+                    <div class="form-text">Leave blank to use the system default IPv6 route.</div>
+                </div>
+                <div class="col-12 field">
+                    <label class="form-label" for="exit-mark">Routing mark (optional)</label>
+                    <InputUInt32 id="exit-mark" class="form-control" min="0" max="4294967295"
+                                 @bind-Value="direct.RoutingMark" @bind-Value:after="Notify" />
+                </div>
+            }
+        </div>
+    </RouterDrawer>
+}
+
+@if (_pendingDelete is not null)
+{
+    <ConfirmDialog Title="Delete router exit"
+                   Message="Delete this exit? Groups and routes that reference it must also be updated before saving."
+                   ConfirmText="Delete exit" OnConfirm="Delete" OnCancel="() => _pendingDelete = null" />
+}
+
+@code {
+    [Parameter, EditorRequired] public RouterSettingsDto Model { get; set; } = new();
+    [Parameter, EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private RouterExit? _editing;
+    private RouterExit? _pendingDelete;
+
+    private void Add()
+    {
+        _editing = new RouterExit {
+            Name = $"Exit {Model.Exits.Count + 1}",
+            Target = new NodeExitTarget()
+        };
+        Model.Exits.Add(_editing);
+        Notify();
+    }
+
+    private void ChangeKind(ChangeEventArgs args)
+    {
+        if (_editing is null) return;
+        _editing.Target = args.Value?.ToString() == "local" ? new LocalDirectExitTarget() : new NodeExitTarget();
+        Notify();
+    }
+
+    private string ExitSummary(RouterExit exit)
+    {
+        if (exit.Target is LocalDirectExitTarget) return "Local bind";
+        if (exit.Target is not NodeExitTarget nodeTarget) return string.Empty;
+        return Nodes.FirstOrDefault(node => node.NodeId == nodeTarget.NodeId)?.Name ?? "No node selected";
+    }
+
+    private int ExitUsage(RouterExit exit)
+    {
+        var count = Model.Groups.Count(group => group.ExitIds.Contains(exit.Id));
+        count += Model.Rules.Count(rule => IsExitRoute(rule.Route, exit.Id));
+        if (IsExitRoute(Model.DefaultRoute, exit.Id)) count++;
+        count += Model.NodeDefaultRoutes.Count(item => IsExitRoute(item.Route, exit.Id));
+        return count;
+    }
+
+    private static bool IsExitRoute(RouterRoute route, Guid id) =>
+        route.Kind == RouterRouteKind.Exit && route.TargetId == id;
+
+    private void Close() => _editing = null;
+    private Task Notify() => Changed.InvokeAsync();
+
+    private void Delete()
+    {
+        if (_pendingDelete is null) return;
+        var id = _pendingDelete.Id;
+        Model.Exits.Remove(_pendingDelete);
+        foreach (var group in Model.Groups) group.ExitIds.Remove(id);
+        foreach (var rule in Model.Rules) ClearExitReference(rule.Route, id);
+        ClearExitReference(Model.DefaultRoute, id);
+        foreach (var item in Model.NodeDefaultRoutes) ClearExitReference(item.Route, id);
+        _pendingDelete = null;
+        _editing = null;
+        Notify();
+    }
+
+    private static void ClearExitReference(RouterRoute route, Guid id)
+    {
+        if (route.Kind == RouterRouteKind.Exit && route.TargetId == id) route.TargetId = null;
+    }
+}

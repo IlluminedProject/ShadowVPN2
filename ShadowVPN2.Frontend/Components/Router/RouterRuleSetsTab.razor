@@ -1,0 +1,302 @@
+<section aria-label="Router rule sets">
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+        <div>
+            <h2 class="h4 mb-1">Rule sets</h2>
+            <p class="text-body-secondary mb-0">Catalog names or custom HTTPS rule-set URLs.</p>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            @if (_catalogError is not null)
+            {
+                <button class="btn btn-outline-secondary" type="button" @onclick="LoadCatalog" disabled="@_catalogLoading">
+                    @if (_catalogLoading)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                    }
+                    Retry catalog
+                </button>
+            }
+            <button class="btn btn-outline-secondary" type="button" @onclick="Refresh" disabled="@_refreshing">
+                @if (_refreshing)
+                {
+                    <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                    <span>Refreshing…</span>
+                }
+                else
+                {
+                    <span>Refresh files</span>
+                }
+            </button>
+            <button class="btn btn-outline-primary" type="button" @onclick="Add">Add rule set</button>
+        </div>
+    </div>
+
+    @if (_catalogLoading && _catalog is null)
+    {
+        <div class="app-status text-body-secondary mb-3" role="status">
+            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+            Loading catalog…
+        </div>
+    }
+    @if (_catalogError is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_catalogError</div>
+    }
+    @if (_refreshMessage is not null)
+    {
+        <div class="alert alert-info" role="status">@_refreshMessage</div>
+    }
+
+    <div class="table-responsive router-entity-table">
+        <table class="table align-middle">
+            <thead><tr><th scope="col">Rule set</th><th scope="col">Source</th><th scope="col">Catalog / URL</th><th scope="col">Usage</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <tbody>
+            @foreach (var set in Model.RuleSets)
+            {
+                <tr @key="set.Id">
+                    <th scope="row">@set.Name</th>
+                    <td>@SourceLabel(set.Source)</td>
+                    <td class="text-break">
+                        @RuleSetSummary(set)
+                        @if (InvalidRuleSets.TryGetValue(set.Id, out var errors))
+                        {
+                            <ul class="router-ruleset-errors text-danger mb-0" role="alert">
+                                @foreach (var error in errors)
+                                {
+                                    <li>@error</li>
+                                }
+                            </ul>
+                        }
+                    </td>
+                    <td>@RuleSetUsage(set)</td>
+                    <td><button class="btn btn-sm btn-outline-primary" type="button" @onclick="() => Edit(set)">Edit</button></td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+@if (_editing is not null)
+{
+    <RouterDrawer Title="Edit rule set" OnClose="Close" DeleteText="Delete" OnDelete="() => _pendingDelete = _editing">
+        <div class="row g-3">
+            <div class="col-12 field">
+                <label class="form-label" for="set-name">Name</label>
+                <InputText id="set-name" class="form-control" @bind-Value="_editing.Name" @bind-Value:after="Notify" />
+            </div>
+            <div class="col-12 field">
+                <label class="form-label" for="set-source">Source</label>
+                <InputSelect id="set-source" class="form-select" @bind-Value="_editing.Source" @bind-Value:after="SourceChanged">
+                    @foreach (var source in Enum.GetValues<RouterRuleSetSource>())
+                    {
+                        <option value="@source">@SourceLabel(source)</option>
+                    }
+                </InputSelect>
+            </div>
+
+            @if (_editing.Source is RouterRuleSetSource.GeoIpCatalog or RouterRuleSetSource.GeoSiteCatalog)
+            {
+                <div class="col-12 field">
+                    <label class="form-label" for="catalog-search">Catalog name</label>
+                    <input id="catalog-search" class="form-control" value="@_search"
+                           @oninput="SearchChanged" placeholder="Filter catalog names" aria-controls="catalog-results" />
+                    @if (!string.IsNullOrWhiteSpace(_editing.CatalogName))
+                    {
+                        <div class="form-text">Selected: <code>@_editing.CatalogName</code></div>
+                    }
+                    @if (_catalog is not null)
+                    {
+                        <div class="router-catalog-results-caption text-body-secondary" aria-live="polite">
+                            @FilteredEntries.Count of @Entries.Count entries
+                        </div>
+                        <div id="catalog-results" class="list-group router-catalog-results" role="listbox" aria-label="Catalog entries">
+                            @if (FilteredEntries.Count == 0)
+                            {
+                                <div class="list-group-item text-body-secondary">No matching catalog entries.</div>
+                            }
+                            else
+                            {
+                                @foreach (var entry in FilteredEntries)
+                                {
+                                    <button class="list-group-item list-group-item-action @(entry.Name == _editing.CatalogName ? "active" : null)"
+                                            type="button" role="option" aria-selected="@(entry.Name == _editing.CatalogName)"
+                                            @onclick="() => Select(entry.Name)">@entry.Name</button>
+                                }
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="col-12 field">
+                    <label class="form-label" for="set-url">HTTPS URL</label>
+                    <InputText id="set-url" class="form-control" @bind-Value="_editing.Url" @bind-Value:after="NormalizeUrl"
+                               placeholder="https://example.com/rules.srs" />
+                </div>
+                <div class="col-12 field">
+                    <label class="form-label" for="set-format">Format</label>
+                    <InputSelect id="set-format" class="form-select" @bind-Value="_editing.Format" @bind-Value:after="Notify">
+                        @foreach (var format in Enum.GetValues<RouterRuleSetFormat>())
+                        {
+                            <option value="@format">@format</option>
+                        }
+                    </InputSelect>
+                </div>
+            }
+        </div>
+    </RouterDrawer>
+}
+
+@if (_pendingDelete is not null)
+{
+    <ConfirmDialog Title="Delete rule set"
+                   Message="Delete this rule set? Rules that reference it must also be updated before saving."
+                   ConfirmText="Delete rule set" OnConfirm="Delete" OnCancel="() => _pendingDelete = null" />
+}
+
+@code {
+    [Parameter, EditorRequired] public RouterSettingsDto Model { get; set; } = new();
+    [Parameter, EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter] public IReadOnlyDictionary<Guid, List<string>> InvalidRuleSets { get; set; } = new Dictionary<Guid, List<string>>();
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private RouterCatalogResponse? _catalog;
+    private RouterRuleSet? _editing;
+    private RouterRuleSet? _pendingDelete;
+    private bool _catalogLoading;
+    private bool _refreshing;
+    private string? _catalogError;
+    private string? _refreshMessage;
+    private string _search = string.Empty;
+
+    private IReadOnlyList<RouterCatalogEntry> Entries => _editing?.Source switch
+    {
+        RouterRuleSetSource.GeoIpCatalog => _catalog?.GeoIp ?? [],
+        RouterRuleSetSource.GeoSiteCatalog => _catalog?.GeoSite ?? [],
+        _ => []
+    };
+
+    private IReadOnlyList<RouterCatalogEntry> FilteredEntries => string.IsNullOrWhiteSpace(_search)
+        ? Entries
+        : Entries.Where(entry => entry.Name.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+
+    protected override Task OnInitializedAsync() => LoadCatalog();
+
+    private async Task LoadCatalog()
+    {
+        _catalogLoading = true;
+        _catalogError = null;
+        try
+        {
+            _catalog = await RouterApi.GetCatalogAsync();
+        }
+        catch (ApplicationServiceException)
+        {
+            _catalogError = "Could not load the MetaCubeX rule-set catalog.";
+        }
+        finally
+        {
+            _catalogLoading = false;
+        }
+    }
+
+    private async Task Refresh()
+    {
+        _refreshing = true;
+        _refreshMessage = null;
+        try
+        {
+            var result = await RouterApi.RefreshRuleSetsAsync();
+            _refreshMessage = $"Refreshed {result.Refreshed} rule set(s); {result.Failed} failed.";
+        }
+        catch (ApplicationServiceException)
+        {
+            _refreshMessage = "Could not refresh rule-set files.";
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+    }
+
+    private void Add()
+    {
+        _editing = new RouterRuleSet { Name = $"Rule set {Model.RuleSets.Count + 1}" };
+        Model.RuleSets.Add(_editing);
+        _search = string.Empty;
+        Notify();
+    }
+
+    private void Edit(RouterRuleSet set)
+    {
+        _editing = set;
+        _search = string.Empty;
+    }
+
+    private void Close() => _editing = null;
+    private Task Notify() => Changed.InvokeAsync();
+
+    private void SearchChanged(ChangeEventArgs args) => _search = args.Value?.ToString() ?? string.Empty;
+
+    private void Select(string name)
+    {
+        if (_editing is null) return;
+        _editing.CatalogName = name;
+        _search = string.Empty;
+        Notify();
+    }
+
+    private Task NormalizeUrl()
+    {
+        if (_editing is not null && string.IsNullOrWhiteSpace(_editing.Url)) _editing.Url = null;
+        return Notify();
+    }
+
+    private void SourceChanged()
+    {
+        if (_editing is null) return;
+        _editing.CatalogName = null;
+        _editing.Url = null;
+        if (_editing.Source is RouterRuleSetSource.GeoIpCatalog or RouterRuleSetSource.GeoSiteCatalog)
+            _editing.Format = RouterRuleSetFormat.Binary;
+        _search = string.Empty;
+        Notify();
+    }
+
+    private int RuleSetUsage(RouterRuleSet set) => set.Source switch
+    {
+        RouterRuleSetSource.GeoIpCatalog => Model.Rules.Count(rule => rule.GeoIpRuleSetIds.Contains(set.Id)),
+        RouterRuleSetSource.GeoSiteCatalog => Model.Rules.Count(rule => rule.GeoSiteRuleSetIds.Contains(set.Id)),
+        RouterRuleSetSource.CustomUrl => Model.Rules.Count(rule => rule.CustomRuleSetIds.Contains(set.Id)),
+        _ => 0
+    };
+
+    private static string RuleSetSummary(RouterRuleSet set) => set.Source == RouterRuleSetSource.CustomUrl
+        ? set.Url ?? "No URL"
+        : set.CatalogName ?? "No catalog name";
+
+    private static string SourceLabel(RouterRuleSetSource source) => source switch
+    {
+        RouterRuleSetSource.GeoIpCatalog => "GeoIP catalog",
+        RouterRuleSetSource.GeoSiteCatalog => "GeoSite catalog",
+        RouterRuleSetSource.CustomUrl => "Custom URL",
+        _ => source.ToString()
+    };
+
+    private void Delete()
+    {
+        if (_pendingDelete is null) return;
+        var id = _pendingDelete.Id;
+        Model.RuleSets.Remove(_pendingDelete);
+        foreach (var rule in Model.Rules)
+        {
+            rule.GeoIpRuleSetIds.Remove(id);
+            rule.GeoSiteRuleSetIds.Remove(id);
+            rule.CustomRuleSetIds.Remove(id);
+        }
+        _pendingDelete = null;
+        _editing = null;
+        Notify();
+    }
+}

@@ -1,0 +1,53 @@
+.router-rule-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.router-rule-drawer__section {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+}
+
+.router-rule-drawer__section h3 {
+    margin: 0;
+}
+
+.router-rule-drawer__checks {
+    display: grid;
+    gap: .4rem;
+}
+
+.router-condition {
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--app-radius);
+}
+
+.router-condition > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .75rem;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.router-condition[open] > summary {
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.router-condition__body {
+    display: grid;
+    gap: 1rem;
+    padding: .75rem;
+}
+
+.router-condition__body fieldset {
+    margin: 0;
+}
+
+.router-condition__body legend {
+    font-size: .95rem;
+}

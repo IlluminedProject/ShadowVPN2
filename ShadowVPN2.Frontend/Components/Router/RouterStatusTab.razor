@@ -6,10 +6,9 @@
             <h2 class="h4 mb-1">Runtime status</h2>
             <p class="text-body-secondary mb-0">Select a node to see its exit health and active routes.</p>
         </div>
-        <div class="d-flex flex-wrap gap-2 align-items-end">
+        <div class="d-flex flex-wrap gap-2 align-items-end router-status__controls">
             <div class="field">
-                <label class="form-label" for="router-status-node">Node</label>
-                <InputSelect id="router-status-node" class="form-select" TValue="Guid?" @bind-Value="_selectedNodeId"
+                <InputSelect id="router-status-node" aria-label="Select node" class="form-select" TValue="Guid?" @bind-Value="_selectedNodeId"
                              @bind-Value:after="LoadStatusAsync">
                     @foreach (var node in Nodes)
                     {
@@ -68,8 +67,8 @@
         }
         else
         {
-            <div class="table-responsive mb-4">
-                <table class="table align-middle">
+            <div class="table-responsive mb-3" tabindex="0" role="region" aria-label="Exit health">
+                <table class="table table-sm align-middle mb-0">
                     <thead>
                     <tr>
                         <th scope="col">Exit</th>
@@ -101,8 +100,8 @@
         }
         else
         {
-            <div class="table-responsive">
-                <table class="table align-middle">
+            <div class="table-responsive" tabindex="0" role="region" aria-label="Active routes">
+                <table class="table table-sm align-middle mb-0">
                     <thead>
                     <tr>
                         <th scope="col">Rule</th>
@@ -162,8 +161,6 @@
         await LoadStatusAsync();
     }
 
-    private string SelectedNodeName => Nodes.FirstOrDefault(node => node.NodeId == _selectedNodeId)?.Name ?? string.Empty;
-
     private async Task RefreshLoopAsync(CancellationToken cancellationToken)
     {
         try
@@ -171,7 +168,14 @@
             using var timer = new PeriodicTimer(RefreshInterval);
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
-                await InvokeAsync(LoadStatusAsync);
+                await InvokeAsync(async () =>
+                {
+                    if (_loading) return;
+                    var refresh = LoadStatusAsync();
+                    StateHasChanged();
+                    await refresh;
+                    if (!cancellationToken.IsCancellationRequested) StateHasChanged();
+                });
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

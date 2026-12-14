@@ -1,0 +1,36 @@
+.router-drawer {
+    position: fixed;
+    inset: 0 0 0 auto;
+    margin: 0;
+    padding: 0;
+    width: min(540px, 100vw);
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    border: 0;
+    border-inline-start: 1px solid var(--bs-border-color);
+    color: var(--bs-body-color);
+    background: var(--bs-body-bg);
+}
+.router-drawer::backdrop { background: rgb(0 0 0 / .5); }
+.drawer-layout { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.drawer-header, .drawer-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: 1rem 1.5rem;
+    background: var(--bs-tertiary-bg);
+}
+.drawer-header { border-bottom: 1px solid var(--bs-border-color); }
+.drawer-footer {
+    border-top: 1px solid var(--bs-border-color);
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+}
+.drawer-body { overflow: auto; overscroll-behavior: contain; padding: 1.5rem; }
+@media (max-width: 767.98px) {
+    .router-drawer { width: 100vw; border: 0; }
+    .drawer-header, .drawer-footer, .drawer-body { padding-inline: 1rem; }
+    .drawer-header button, .drawer-footer button { min-width: 44px; min-height: 44px; }
+    .drawer-body ::deep .col-sm-6 { width: 100%; }
+}

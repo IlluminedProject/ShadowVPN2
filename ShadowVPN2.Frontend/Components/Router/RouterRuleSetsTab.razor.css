@@ -1,0 +1,10 @@
+.router-ruleset-errors { padding-inline-start: 1rem; font-size: .875rem; }
+.router-catalog-results-caption { margin-top: .5rem; font-size: .875rem; }
+.router-catalog-results {
+    max-height: min(20rem, 45vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--bs-border-radius);
+}
+.router-catalog-results .list-group-item { text-align: start; }

@@ -1,37 +1,64 @@
-<section class="settings-item mt-3">
-    <div class="settings-item-body">
-        <h3 class="h5">@Label</h3>
-        <div class="row g-3">
-            <div class="col-md-4 field">
-                <label class="form-label" for="@($"route-{_id}-kind")">Target</label>
-                <InputSelect id="@($"route-{_id}-kind")" class="form-select" @bind-Value="Route.Kind"
-                             @bind-Value:after="RouteKindChanged">
-                    @foreach (var kind in Enum.GetValues<RouterRouteKind>())
+<section class="router-route-editor" aria-label="@Label">
+    <div class="router-route-editor__grid">
+        <div class="field">
+            <label class="form-label" for="@($"route-{_id}-kind")">Target</label>
+            <InputSelect id="@($"route-{_id}-kind")" class="form-select" @bind-Value="Route.Kind"
+                         @bind-Value:after="RouteKindChanged">
+                @foreach (var kind in Enum.GetValues<RouterRouteKind>())
+                {
+                    <option value="@kind">@kind</option>
+                }
+            </InputSelect>
+        </div>
+
+        @if (Route.Kind == RouterRouteKind.Exit)
+        {
+            <div class="field">
+                <label class="form-label" for="@($"route-{_id}-exit")">Exit</label>
+                <InputSelect id="@($"route-{_id}-exit")" class="form-select" TValue="Guid?"
+                             @bind-Value="Route.TargetId" @bind-Value:after="NotifyChanged">
+                    <option value="">Select exit</option>
+                    @foreach (var exit in Exits)
                     {
-                        <option value="@kind">@kind</option>
+                        <option value="@exit.Id">@exit.Name</option>
                     }
                 </InputSelect>
             </div>
-            @if (Route.Kind == RouterRouteKind.Exit)
+        }
+        else if (Route.Kind == RouterRouteKind.Group)
+        {
+            <div class="field">
+                <label class="form-label" for="@($"route-{_id}-group")">Group</label>
+                <InputSelect id="@($"route-{_id}-group")" class="form-select" TValue="Guid?"
+                             @bind-Value="Route.TargetId" @bind-Value:after="NotifyChanged">
+                    <option value="">Select group</option>
+                    @foreach (var group in Groups)
+                    {
+                        <option value="@group.Id">@group.Name</option>
+                    }
+                </InputSelect>
+            </div>
+        }
+
+        @if (Route.Kind is RouterRouteKind.Exit or RouterRouteKind.Group)
+        {
+            <div class="field">
+                <label class="form-label" for="@($"route-{_id}-failure")">On failure</label>
+                <InputSelect id="@($"route-{_id}-failure")" class="form-select" @bind-Value="Route.FailureAction"
+                             @bind-Value:after="FailureActionChanged">
+                    @foreach (var action in Enum.GetValues<RouterFailureAction>())
+                    {
+                        <option value="@action">@action</option>
+                    }
+                </InputSelect>
+            </div>
+
+            @if (Route.FailureAction == RouterFailureAction.BackupGroup)
             {
-                <div class="col-md-4 field">
-                    <label class="form-label" for="@($"route-{_id}-exit")">Exit</label>
-                    <InputSelect id="@($"route-{_id}-exit")" class="form-select" TValue="Guid?"
-                                 @bind-Value="Route.TargetId" @bind-Value:after="NotifyChanged">
-                        <option value="">Select exit</option>
-                        @foreach (var exit in Exits)
-                        {
-                            <option value="@exit.Id">@exit.Name</option>
-                        }
-                    </InputSelect>
-                </div>
-            }
-            else if (Route.Kind == RouterRouteKind.Group)
-            {
-                <div class="col-md-4 field">
-                    <label class="form-label" for="@($"route-{_id}-group")">Group</label>
-                    <InputSelect id="@($"route-{_id}-group")" class="form-select" TValue="Guid?"
-                                 @bind-Value="Route.TargetId" @bind-Value:after="NotifyChanged">
+                <div class="field">
+                    <label class="form-label" for="@($"route-{_id}-backup")">Backup group</label>
+                    <InputSelect id="@($"route-{_id}-backup")" class="form-select" TValue="Guid?"
+                                 @bind-Value="Route.BackupGroupId" @bind-Value:after="NotifyChanged">
                         <option value="">Select group</option>
                         @foreach (var group in Groups)
                         {
@@ -40,36 +67,6 @@
                     </InputSelect>
                 </div>
             }
-        </div>
-
-        @if (Route.Kind is RouterRouteKind.Exit or RouterRouteKind.Group)
-        {
-            <div class="row g-3 mt-1">
-                <div class="col-md-4 field">
-                    <label class="form-label" for="@($"route-{_id}-failure")">Failure action</label>
-                    <InputSelect id="@($"route-{_id}-failure")" class="form-select" @bind-Value="Route.FailureAction"
-                                 @bind-Value:after="FailureActionChanged">
-                        @foreach (var action in Enum.GetValues<RouterFailureAction>())
-                        {
-                            <option value="@action">@action</option>
-                        }
-                    </InputSelect>
-                </div>
-                @if (Route.FailureAction == RouterFailureAction.BackupGroup)
-                {
-                    <div class="col-md-4 field">
-                        <label class="form-label" for="@($"route-{_id}-backup")">Backup group</label>
-                        <InputSelect id="@($"route-{_id}-backup")" class="form-select" TValue="Guid?"
-                                     @bind-Value="Route.BackupGroupId" @bind-Value:after="NotifyChanged">
-                            <option value="">Select group</option>
-                            @foreach (var group in Groups)
-                            {
-                                <option value="@group.Id">@group.Name</option>
-                            }
-                        </InputSelect>
-                    </div>
-                }
-            </div>
         }
     </div>
 </section>

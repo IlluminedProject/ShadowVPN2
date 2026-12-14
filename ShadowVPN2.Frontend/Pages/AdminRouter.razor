@@ -8,125 +8,105 @@
 <PageTitle>Router - ShadowVPN2</PageTitle>
 
 <GlobalErrorBoundary @key="_request">
-    <div>
-        <div class="page-header">
-            <div>
-                <h1>Router</h1>
-                <p class="text-body-secondary mb-0">Configure cluster routing, exits, rule sets and runtime
-                    selection.</p>
-            </div>
-        </div>
-
+    @if (_loading || !_loaded)
+    {
+        <header class="page-header"><h1>Router</h1></header>
         @if (_loading)
         {
             <div class="app-status text-body-secondary" role="status">
-                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Loading router settings…
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span> Loading router settings&#8230;
             </div>
-        }
-        else if (!_loaded)
-        {
-            <div class="alert alert-danger" role="alert">@_error</div>
         }
         else
         {
-            @if (_resetRequested)
-            {
-                <ConfirmDialog Title="Reset router changes"
-                               Message="Discard all unsaved router changes and restore the last loaded or saved settings?"
-                               ConfirmText="Reset changes" OnConfirm="ResetChanges"
-                               OnCancel="() => _resetRequested = false"/>
-            }
-            <EditForm EditContext="_editContext" OnValidSubmit="SaveAsync" class="settings-frame">
-                <Blazilla.FluentValidator Validator="_validator"/>
-                <ValidationSummary/>
-
-                @if (!string.IsNullOrEmpty(_error))
+            <div class="alert alert-danger" role="alert">@_error</div>
+        }
+    }
+    else
+    {
+        @if (_resetRequested)
+        {
+            <ConfirmDialog Title="Reset router changes"
+                           Message="Discard all unsaved router changes and restore the last loaded or saved settings?"
+                           ConfirmText="Reset changes" OnConfirm="ResetChanges" OnCancel="() => _resetRequested = false"/>
+        }
+        <EditForm EditContext="_editContext" OnValidSubmit="SaveAsync" OnInvalidSubmit="ShowValidation"
+                  class="@("router-page " + (_editorState.IsDirty ? "router-dirty" : string.Empty))">
+            <Blazilla.FluentValidator Validator="_validator"/>
+            <fieldset disabled="@_saving">
+                <legend class="visually-hidden">Router configuration</legend>
+                <header class="page-header d-flex flex-wrap align-items-center justify-content-between gap-3">
+                    <div>
+                        <h1>Router</h1>
+                        <p class="text-body-secondary mb-0">Manage cluster routing and monitor active routes.</p>
+                    </div>
+                    <div class="form-check form-switch mb-0">
+                        <InputCheckbox id="router-enabled" class="form-check-input" @bind-Value="_request.Router.Enabled"/>
+                        <label class="form-check-label" for="router-enabled">Enabled</label>
+                    </div>
+                </header>
+                <div class="router-validation" role="alert"><ValidationSummary/></div>
+                @if (_error is not null)
                 {
                     <div class="alert alert-danger" role="alert">@_error</div>
                 }
-
-                <fieldset disabled="@_saving">
-                    <legend class="visually-hidden">Router settings</legend>
-
-                    <div class="form-check form-switch field">
-                        <InputCheckbox id="router-enabled" class="form-check-input"
-                                       @bind-Value="_request.Router.Enabled"/>
-                        <label class="form-check-label" for="router-enabled">Enable cluster router</label>
-                    </div>
-
-                    <div class="row g-3">
-                        <div class="col-md-4 field">
-                            <label class="form-label" for="router-relay-port">Relay SOCKS5 port</label>
-                            <InputNumber id="router-relay-port" class="form-control"
-                                         @bind-Value="_request.Router.RelayPort"/>
-                            <ValidationMessage For="() => _request.Router.RelayPort"/>
-                        </div>
-                        <div class="col-md-8 field">
-                            <label class="form-label" for="router-default-probe">Default probe URL</label>
-                            <InputText id="router-default-probe" class="form-control"
-                                       @bind-Value="_request.Router.DefaultProbeUrl"/>
-                            <ValidationMessage For="() => _request.Router.DefaultProbeUrl"/>
-                        </div>
-                    </div>
-
-                    <ul class="nav nav-tabs mt-4" role="tablist">
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link @TabClass(RouterTab.Rules)" type="button" role="tab"
-                                    @onclick="() => _tab = RouterTab.Rules">Rules
-                            </button>
-                        </li>
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link @TabClass(RouterTab.Exits)" type="button" role="tab"
-                                    @onclick="() => _tab = RouterTab.Exits">Exits, groups &amp; rule sets
-                            </button>
-                        </li>
-                        <li class="nav-item" role="presentation">
-                            <button class="nav-link @TabClass(RouterTab.Status)" type="button" role="tab"
-                                    @onclick="() => _tab = RouterTab.Status">Status
-                            </button>
-                        </li>
-                    </ul>
-
-                    <div class="pt-3">
-                        @switch (_tab)
-                        {
-                            case RouterTab.Rules:
-                                <RouterRulesTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
-                                break;
-                            case RouterTab.Exits:
-                                <RouterExitsAndGroupsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
-                                                         Changed="MarkDirty"/>
-                                break;
-                            case RouterTab.Status:
-                                <RouterStatusTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"/>
-                                break;
-                        }
-                    </div>
-
-                    @if (!string.IsNullOrEmpty(_message))
+                @if (_message is not null)
+                {
+                    <div class="alert alert-success" role="status">@_message</div>
+                }
+                <nav class="nav nav-tabs flex-nowrap overflow-x-auto router-tabs" aria-label="Router sections">
+                    @foreach (var tab in Enum.GetValues<RouterTab>())
                     {
-                        <div class="alert alert-success app-status mt-3" role="status">@_message</div>
-                    }
-
-                    <div class="form-actions">
-                        @if (_editorState.IsDirty)
-                        {
-                            <button class="btn btn-outline-danger" type="button" disabled="@_saving"
-                                    @onclick="() => _resetRequested = true">Reset changes
-                            </button>
-                        }
-                        <button class="btn btn-primary" type="submit" disabled="@_saving">
-                            @(_saving ? "Saving…" : "Save settings")
+                        <button class="nav-link text-nowrap @(_tab == tab ? "active" : null)" type="button"
+                                aria-current="@(_tab == tab ? "true" : null)" @onclick="() => _tab = tab">
+                            @(tab == RouterTab.RuleSets ? "Rule sets" : tab.ToString())
+                            @if (Count(tab) is int count)
+                            {
+                                <span class="badge bg-secondary-subtle text-secondary-emphasis">@count</span>
+                            }
+                            @if (_invalidTabs.Contains(tab))
+                            {
+                                <span class="badge bg-danger-subtle text-danger-emphasis">Errors</span>
+                            }
                         </button>
-                        @if (_editorState.IsDirty)
-                        {
-                            <span class="text-body-secondary">Unsaved changes</span>
-                        }
+                    }
+                </nav>
+                <div class="pt-3">
+                    @switch (_tab)
+                    {
+                        case RouterTab.Rules:
+                            <RouterRulesTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
+                            break;
+                        case RouterTab.Exits:
+                            <RouterExitsTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
+                            break;
+                        case RouterTab.Groups:
+                            <RouterGroupsTab Model="_request.Router" Nodes="_nodes" InvalidGroups="_invalidGroups" Changed="MarkDirty"/>
+                            break;
+                        case RouterTab.RuleSets:
+                            <RouterRuleSetsTab Model="_request.Router" RouterApi="RouterApi" InvalidRuleSets="_invalidRuleSets" Changed="MarkDirty"/>
+                            break;
+                        case RouterTab.Status:
+                            <RouterStatusTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"/>
+                            break;
+                        case RouterTab.Settings:
+                            <RouterSettingsTab Model="_request.Router"/>
+                            break;
+                    }
+                </div>
+                @if (_editorState.IsDirty)
+                {
+                    <div class="router-save-bar">
+                        <div class="router-save-actions d-flex flex-wrap align-items-center justify-content-end gap-2">
+                            <span class="text-body-secondary me-auto">Unsaved changes</span>
+                            <button class="btn btn-outline-danger" type="button" @onclick="() => _resetRequested = true">Reset</button>
+                            <button class="btn btn-primary" type="submit">@(_saving ? "Saving…" : "Save settings")</button>
+                        </div>
                     </div>
-                </fieldset>
-            </EditForm>
-        }
-    </div>
+                }
+            </fieldset>
+        </EditForm>
+    }
 </GlobalErrorBoundary>
 
 @code {
@@ -142,6 +122,9 @@
     private string? _error;
     private string? _message;
     private RouterTab _tab;
+    private readonly HashSet<RouterTab> _invalidTabs = [];
+    private readonly Dictionary<Guid, List<string>> _invalidGroups = [];
+    private readonly Dictionary<Guid, List<string>> _invalidRuleSets = [];
 
     protected override async Task OnInitializedAsync()
     {
@@ -172,7 +155,16 @@
 
     private async Task SaveAsync()
     {
+        var validation = _validator.Validate(_request);
+        if (!validation.IsValid)
+        {
+            ShowValidation();
+            _editContext?.NotifyValidationStateChanged();
+            return;
+        }
+
         _saving = true;
+        _invalidTabs.Clear();
         _error = null;
         _message = null;
         try
@@ -194,12 +186,57 @@
 
     private void OnFieldChanged(object? sender, FieldChangedEventArgs args)
     {
-        _editorState.MarkDirty();
+        MarkDirty();
+        StateHasChanged();
     }
 
     private void MarkDirty()
     {
         _editorState.MarkDirty();
+        _message = null;
+        if (_invalidTabs.Count != 0) ShowValidation();
+    }
+
+    private void ShowValidation()
+    {
+        _invalidTabs.Clear();
+        _invalidGroups.Clear();
+        _invalidRuleSets.Clear();
+        foreach (var error in _validator.Validate(_request).Errors)
+        {
+            var path = error.PropertyName.Split('.', '[', ']');
+            var field = path.ElementAtOrDefault(1);
+            if (field == nameof(RouterSettingsDto.Groups) &&
+                int.TryParse(path.ElementAtOrDefault(2), out var groupIndex) &&
+                groupIndex >= 0 && groupIndex < _request.Router.Groups.Count)
+            {
+                var groupId = _request.Router.Groups[groupIndex].Id;
+                if (!_invalidGroups.TryGetValue(groupId, out var messages))
+                    _invalidGroups[groupId] = messages = [];
+                messages.Add(error.ErrorMessage);
+            }
+            if (field == nameof(RouterSettingsDto.RuleSets) &&
+                int.TryParse(path.ElementAtOrDefault(2), out var setIndex) &&
+                setIndex >= 0 && setIndex < _request.Router.RuleSets.Count)
+            {
+                var setId = _request.Router.RuleSets[setIndex].Id;
+                if (!_invalidRuleSets.TryGetValue(setId, out var messages))
+                    _invalidRuleSets[setId] = messages = [];
+                messages.Add(error.ErrorMessage);
+            }
+            _invalidTabs.Add(field switch
+            {
+                nameof(RouterSettingsDto.Exits) => RouterTab.Exits,
+                nameof(RouterSettingsDto.Groups) => RouterTab.Groups,
+                nameof(RouterSettingsDto.RuleSets) => RouterTab.RuleSets,
+                nameof(RouterSettingsDto.RelayPort) or nameof(RouterSettingsDto.DefaultProbeUrl) => RouterTab.Settings,
+                _ => RouterTab.Rules
+            });
+        }
+        if (_editContext!.GetValidationMessages(new FieldIdentifier(_request.Router, nameof(RouterSettingsDto.RelayPort))).Any())
+            _invalidTabs.Add(RouterTab.Settings);
+        if (_invalidGroups.Count > 0) _tab = RouterTab.Groups;
+        else if (_invalidRuleSets.Count > 0) _tab = RouterTab.RuleSets;
     }
 
     private void ResetChanges()
@@ -212,12 +249,19 @@
         _editContext.OnFieldChanged += OnFieldChanged;
         _error = null;
         _message = null;
+        _invalidTabs.Clear();
+        _invalidGroups.Clear();
+        _invalidRuleSets.Clear();
     }
 
-    private string TabClass(RouterTab tab)
+    private int? Count(RouterTab tab) => tab switch
     {
-        return _tab == tab ? "active" : string.Empty;
-    }
+        RouterTab.Rules => _request.Router.Rules.Count,
+        RouterTab.Exits => _request.Router.Exits.Count,
+        RouterTab.Groups => _request.Router.Groups.Count,
+        RouterTab.RuleSets => _request.Router.RuleSets.Count,
+        _ => null
+    };
 
 
     public void Dispose()
@@ -230,7 +274,10 @@
     {
         Rules,
         Exits,
-        Status
+        Groups,
+        RuleSets,
+        Status,
+        Settings
     }
 
 }
