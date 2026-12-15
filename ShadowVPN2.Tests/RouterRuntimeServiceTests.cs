@@ -48,7 +48,7 @@ public sealed class RouterRuntimeServiceTests {
         var options = Options.Create(new LocalConfiguration { NodeId = localNodeId });
         using var runtime = CreateRuntime(localNodeId, api.Endpoint);
         await using var extension = new RouterSingBoxExtension(null!, options, api.Endpoint, new RouterRouteCompiler(),
-            runtime, null!, null!);
+            runtime, null!, null!, null!);
         using var client = new SingBoxRuntimeClient(api.Endpoint, NullLogger<SingBoxRuntimeClient>.Instance);
 
         await extension.HydrateRuntimeAsync(client, compilation, config, "topology", ct);
@@ -96,7 +96,7 @@ public sealed class RouterRuntimeServiceTests {
         }
 
         var compilation = new RouterRouteCompiler().Compile(config, local.NodeId, [local],
-            new Dictionary<Guid, EntityWarpAccount>(), "relay", "password", 1080, "secret", _ => null,
+            new Dictionary<Guid, EntityWarpAccount>(), null, "relay", "password", 1080, "secret", _ => null,
             Path.GetTempPath());
         return (config, compilation, local.NodeId);
     }

@@ -18,7 +18,8 @@ public sealed class RouterSingBoxExtension(
     RouterRouteCompiler compiler,
     RouterRuntimeService runtimeService,
     RouterRuleSetSynchronizer ruleSetSynchronizer,
-    WarpAccountService warpAccountService) : ISingBoxExtension {
+    WarpAccountService warpAccountService,
+    NodeWarpPoolService warpPoolService) : ISingBoxExtension {
     public const string RuleSetDirectory = "/data/router/rulesets";
     private RouterCompilation? appliedCompilation;
     private RouterConfiguration? appliedRouter;
@@ -48,13 +49,10 @@ public sealed class RouterSingBoxExtension(
                 cancellationToken: cancellationToken);
         }
 
-        var warpAccountIds = router.Exits.Select(exit => exit.Target).Select(target => target switch {
-            WarpWireGuardExitTarget wireGuard => wireGuard.AccountId,
-            WarpMasqueExitTarget masque => masque.AccountId,
-            _ => Guid.Empty
-        }).Where(id => id != Guid.Empty).Distinct();
+        var localWarpState = warpPoolService.State;
+        var warpAccountIds = localWarpState?.AccountIds ?? [];
         var warpAccounts = await warpAccountService.LoadAsync(warpAccountIds, cancellationToken);
-        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes, warpAccounts,
+        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes, warpAccounts, localWarpState,
             global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword, runtimeEndpoint.ProbePort,
             runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);
 
@@ -102,6 +100,8 @@ public sealed class RouterSingBoxExtension(
         return !JsonEqual(appliedCompilation.Selectors, compilation.Selectors) ||
                !JsonEqual(appliedCompilation.SelectorDefinitions, compilation.SelectorDefinitions) ||
                !JsonEqual(appliedCompilation.Rules, compilation.Rules) ||
+               !JsonEqual(appliedCompilation.Outbounds, compilation.Outbounds) ||
+               !JsonEqual(appliedCompilation.Endpoints, compilation.Endpoints) ||
                appliedCompilation.Final != compilation.Final || !JsonEqual(appliedRouter, pendingRouter) ||
                lastConfigJson != appliedTopologyJson;
     }

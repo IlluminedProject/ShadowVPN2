@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
 using FluentValidation;
-using ShadowVPN2.Contracts.Protocols;
 
 namespace ShadowVPN2.Contracts.Routing;
 
@@ -20,20 +19,16 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                 exit.RuleFor(x => x.Id).NotEmpty();
                 exit.RuleFor(x => x.Name).NotEmpty();
                 exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required")
-                    .SetInheritanceValidator(validators => {
-                        validators.Add(CreateWireGuardValidator());
-                        validators.Add(CreateMasqueValidator());
-                    });
+                    .SetInheritanceValidator(validators => validators.Add(CreateLocalWarpValidator()));
                 exit.When(x => x.Target is not null, () => exit.RuleFor(x => x.Target).Must(target => target switch {
                     NodeExitTarget node => node.NodeId != Guid.Empty,
                     LocalDirectExitTarget direct => IsAddress(direct.Inet4BindAddress, AddressFamily.InterNetwork) &&
                                                     IsAddress(direct.Inet6BindAddress, AddressFamily.InterNetworkV6),
-                    WarpWireGuardExitTarget or WarpMasqueExitTarget => true,
+                    LocalWarpExitTarget => true,
                     _ => false
                 }).WithMessage("Exit target must contain a valid node ID or valid IPv4/IPv6 bind addresses"));
             });
-            RuleFor(x => x.Router.Exits).Must(UniqueExits).WithMessage("Exit IDs must be unique and non-empty")
-                .DependentRules(() => RuleFor(x => x.Router.Exits).Custom(ValidateDetours));
+            RuleFor(x => x.Router.Exits).Must(UniqueExits).WithMessage("Exit IDs must be unique and non-empty");
             RuleFor(x => x.Router.Groups).NotNull().WithMessage("Groups collection is required");
             RuleForEach(x => x.Router.Groups).NotNull().WithMessage("Group entries cannot be null")
                 .ChildRules(group => {
@@ -150,91 +145,62 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
         });
     }
 
-    private static InlineValidator<WarpWireGuardExitTarget> CreateWireGuardValidator() {
-        var validator = new InlineValidator<WarpWireGuardExitTarget>();
-        validator.RuleFor(x => x.NodeId).NotEmpty();
-        validator.RuleFor(x => x.AccountId).NotEmpty();
-        validator.RuleFor(x => x.EndpointAddress).NotEmpty();
-        validator.RuleFor(x => x.EndpointPort).InclusiveBetween(1, 65535);
-        validator.RuleFor(x => x.Mtu).InclusiveBetween(1280, 1500);
-        validator.RuleFor(x => x.Reserved).Must(bytes => bytes is null or { Length: 3 })
-            .WithMessage("WireGuard reserved field must contain exactly three bytes");
-        validator.RuleFor(x => x.Inet4BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetwork));
-        validator.RuleFor(x => x.Inet6BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetworkV6));
-        validator.RuleFor(x => x.AmneziaWg!).SetValidator(new AwgSettingsValidator());
-        validator.RuleFor(x => x.AmneziaWg!).ChildRules(awg =>
-            awg.RuleFor(x => x.Jmax)
-                .Must((options, max) => !max.HasValue || !options.Jmin.HasValue || options.Jmin <= max)
-                .WithMessage("Jmax must be greater than or equal to Jmin"));
-        return validator;
-    }
-
-    private static InlineValidator<WarpMasqueExitTarget> CreateMasqueValidator() {
-        var validator = new InlineValidator<WarpMasqueExitTarget>();
-        validator.RuleFor(x => x.NodeId).NotEmpty();
-        validator.RuleFor(x => x.AccountId).NotEmpty();
-        validator.RuleFor(x => x.EndpointAddress).NotEmpty();
-        validator.RuleFor(x => x.EndpointPort).InclusiveBetween(1, 65535);
-        validator.RuleFor(x => x.Mtu).InclusiveBetween(1280, 1500);
-        validator.RuleFor(x => x.HttpVersion).IsInEnum();
+    private static InlineValidator<LocalWarpExitTarget> CreateLocalWarpValidator() {
+        var validator = new InlineValidator<LocalWarpExitTarget>();
+        validator.RuleFor(x => x.Protocols).NotNull().NotEmpty()
+            .Must(protocols => protocols is not null && protocols.All(protocol => Enum.IsDefined(protocol)) &&
+                               protocols.Distinct().Count() == protocols.Count)
+            .WithMessage("LocalWarp protocols must be non-empty, valid, and unique");
+        validator.RuleFor(x => x.SelectionMode).IsInEnum();
+        validator.RuleFor(x => x.BalanceMode).IsInEnum();
+        validator.RuleFor(x => x.PoolSize).InclusiveBetween(1, 16);
+        validator.RuleFor(x => x.ReserveSize).InclusiveBetween(0, 8);
+        validator.RuleFor(x => x).Must(x => x.PoolSize + x.ReserveSize <= 16)
+            .WithMessage("LocalWarp pool and reserve size must total at most 16 slots");
+        validator.RuleFor(x => x.Mtu).Must(mtu => mtu is null or >= 1280 and <= 1500)
+            .WithMessage("LocalWarp MTU must be between 1280 and 1500");
+        validator.RuleFor(x => x.IngressFilter).NotNull().SetValidator(CreateLocationFilterValidator());
+        validator.RuleFor(x => x.EgressFilter).NotNull().SetValidator(CreateLocationFilterValidator());
         validator.RuleFor(x => x.Inet4BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetwork));
         validator.RuleFor(x => x.Inet6BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetworkV6));
         return validator;
     }
 
-
-    private static void ValidateDetours(List<RouterExit> exits, ValidationContext<RouterSettingsRequest> context) {
-        if (!exits.Exists(exit => GetDetourExitId(exit.Target).HasValue)) return;
-
-        var exitIndices = new Dictionary<Guid, int>(exits.Count);
-        for (var index = 0; index < exits.Count; index++)
-            exitIndices.Add(exits[index].Id, index);
-
-        var visitedOn = new int[exits.Count];
-        for (var start = 0; start < exits.Count; start++) {
-            // Revisiting an exit during this traversal closes a cycle. Other visited exits were already checked.
-            var traversal = start + 1;
-            var current = start;
-            while (visitedOn[current] == 0 && GetDetourExitId(exits[current].Target) is { } detourId) {
-                visitedOn[current] = traversal;
-                if (!exitIndices.TryGetValue(detourId, out var next)) {
-                    context.AddFailure($"Router.Exits[{current}].Target.DetourExitId", "Detour exit must exist");
-                    break;
-                }
-
-                var detour = exits[next].Target;
-                var error = next == current
-                    ? "Detour exit cannot refer to itself"
-                    : detour is not LocalDirectExitTarget && GetNodeId(detour) != GetNodeId(exits[current].Target)
-                        ? "Detour exit must be on the same node or be a local direct exit"
-                        : visitedOn[next] == traversal
-                            ? "Detour exits cannot form a cycle"
-                            : null;
-                if (error is not null) {
-                    context.AddFailure($"Router.Exits[{current}].Target.DetourExitId", error);
-                    break;
-                }
-
-                current = next;
+    private static InlineValidator<WarpLocationFilter> CreateLocationFilterValidator() {
+        var validator = new InlineValidator<WarpLocationFilter>();
+        validator.RuleFor(x => x.Mode).IsInEnum();
+        validator.RuleFor(x => x).Custom((filter, context) => {
+            var codes = filter.Codes;
+            if (codes is null) {
+                context.AddFailure(nameof(filter.Codes), "Location code list is required");
+                return;
             }
-        }
+
+            for (var index = 0; index < codes.Count; index++) {
+                var code = codes[index];
+                if (code is not null)
+                    codes[index] = code.Trim().ToUpperInvariant();
+            }
+
+            var validCodes = codes.All(code => code is not null && IsWarpLocationCode(code));
+            if (filter.Mode == WarpLocationFilterMode.Any) {
+                if (codes.Count != 0)
+                    context.AddFailure(nameof(filter.Codes), "Any location filter requires an empty code list");
+                return;
+            }
+
+            if (filter.Mode is WarpLocationFilterMode.AllowOnly or WarpLocationFilterMode.Exclude) {
+                if (codes.Count == 0)
+                    context.AddFailure(nameof(filter.Codes), "Location filter requires at least one code");
+                else if (!validCodes)
+                    context.AddFailure(nameof(filter.Codes), "Location codes must contain 2 to 5 Latin letters");
+            }
+        });
+        return validator;
     }
 
-    private static Guid? GetDetourExitId(RouterExitTarget target) {
-        return target switch {
-            WarpWireGuardExitTarget wireGuard => wireGuard.DetourExitId,
-            WarpMasqueExitTarget masque => masque.DetourExitId,
-            _ => null
-        };
-    }
-
-    private static Guid? GetNodeId(RouterExitTarget target) {
-        return target switch {
-            NodeExitTarget node => node.NodeId,
-            WarpWireGuardExitTarget wireGuard => wireGuard.NodeId,
-            WarpMasqueExitTarget masque => masque.NodeId,
-            _ => null
-        };
+    private static bool IsWarpLocationCode(string code) {
+        return code.Length is >= 2 and <= 5 && code.All(character => character is >= 'A' and <= 'Z');
     }
 
     private static bool RouteResolves(RouterSettingsDto? settings, RouterRoute? route) {

@@ -24,6 +24,15 @@ public sealed class WarpScoutMeshClient(
             "accounts/register", request, ct);
     }
 
+    public Task RescanAsync(Guid nodeId, CancellationToken ct) {
+        return SendAsync<bool>(nodeId, HttpMethod.Post, "pool/rescan", null, ct);
+    }
+
+    public Task<WarpAccountSummaryResponse> ImportAccountAsync(Guid nodeId, WarpAccountImportRequest request,
+        CancellationToken ct) {
+        return SendAsync<WarpAccountSummaryResponse>(nodeId, HttpMethod.Post, "accounts/import", request, ct);
+    }
+
     public async Task<WarpScanStatus> StartAsync(Guid nodeId, WarpScanRequest request, CancellationToken ct) {
         return await SendAsync<WarpScanStatus>(nodeId, HttpMethod.Post, "scans", request, ct);
     }

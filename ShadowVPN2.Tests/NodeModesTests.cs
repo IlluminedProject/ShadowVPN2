@@ -109,7 +109,7 @@ public sealed class NodeModesTests(RavenServerFixture fixture) : IClassFixture<R
             { NodeId = reserved.NodeId, NodeNumber = reserved.Number });
         var networkService = new NodeNetworkService(store, null!, null!, localOptions,
             NullLogger<NodeNetworkService>.Instance);
-        var statusReporter = new NodeStatusReporter(store, localOptions, [], null!, null!,
+        var statusReporter = new NodeStatusReporter(store, localOptions, [], null!, null!, null,
             NullLogger<NodeStatusReporter>.Instance);
         var certService = new ManagedCertificateService(store, NullLogger<ManagedCertificateService>.Instance);
         using var nodeService = new NodeService(store, localOptions, networkService, statusReporter, null!, certService,
@@ -269,7 +269,7 @@ public sealed class NodeModesTests(RavenServerFixture fixture) : IClassFixture<R
         var localOptions = Options.Create(new LocalConfiguration { NodeId = vpnNodeId, NodeNumber = 1 });
         var networkService = new NodeNetworkService(store, null!, null!, localOptions,
             NullLogger<NodeNetworkService>.Instance);
-        var statusReporter = new NodeStatusReporter(store, localOptions, [], null!, null!,
+        var statusReporter = new NodeStatusReporter(store, localOptions, [], null!, null!, null,
             NullLogger<NodeStatusReporter>.Instance);
         var certService = new ManagedCertificateService(store, NullLogger<ManagedCertificateService>.Instance);
         using var nodeService = new NodeService(store, localOptions, networkService, statusReporter, null!, certService,

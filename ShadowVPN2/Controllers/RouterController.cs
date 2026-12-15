@@ -14,7 +14,8 @@ namespace ShadowVPN2.Controllers;
 public sealed class RouterController(
     RouterSettingsService routerSettingsService,
     RouterRuleSetSynchronizer ruleSetSynchronizer,
-    SingBoxService singBoxService) : ControllerBase {
+    SingBoxService singBoxService,
+    NodeWarpPoolService warpPoolService) : ControllerBase {
     [HttpGet]
     public Task<RouterSettingsResponse> Get(CancellationToken cancellationToken) =>
         routerSettingsService.GetAsync(cancellationToken);
@@ -23,6 +24,30 @@ public sealed class RouterController(
     [Authorize(Policy = AppPermissions.Settings.Manage)]
     public Task Put([FromBody] RouterSettingsRequest request, CancellationToken cancellationToken) =>
         routerSettingsService.UpdateAsync(request, cancellationToken);
+
+    [HttpGet("warp/nodes")]
+    public Task<IReadOnlyList<NodeWarpNodeResponse>> GetWarpNodes(CancellationToken ct) {
+        return warpPoolService.GetNodeStatesAsync(ct);
+    }
+
+    [HttpPut("warp/nodes/{nodeId:guid}/settings")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    public Task PutWarpSettings(Guid nodeId, [FromBody] NodeWarpSettings settings, CancellationToken ct) {
+        return warpPoolService.UpdateNodeSettingsAsync(nodeId, settings, ct);
+    }
+
+    [HttpPost("warp/nodes/{nodeId:guid}/rescan")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    public Task RescanWarpNode(Guid nodeId, CancellationToken ct) {
+        return warpPoolService.RescanAsync(nodeId, ct);
+    }
+
+    [HttpPost("warp/nodes/{nodeId:guid}/accounts/import")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    public Task<WarpAccountSummaryResponse> ImportWarpAccount(Guid nodeId,
+        [FromBody] WarpAccountImportRequest request, CancellationToken ct) {
+        return warpPoolService.ImportAccountAsync(nodeId, request.Name, request.AccountJson, ct);
+    }
 
     [HttpGet("catalog")]
     public Task<RouterCatalogResponse> GetCatalog(CancellationToken cancellationToken) {

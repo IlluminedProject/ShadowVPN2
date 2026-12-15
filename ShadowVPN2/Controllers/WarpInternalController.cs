@@ -14,6 +14,7 @@ namespace ShadowVPN2.Controllers;
 [AllowAnonymous]
 public sealed class WarpInternalController(
     WarpScoutService service,
+    NodeWarpPoolService poolService,
     WarpScoutMeshClient meshClient,
     IOptions<LocalConfiguration> localConfiguration) : ControllerBase {
     [HttpPost("accounts/register")]
@@ -21,6 +22,20 @@ public sealed class WarpInternalController(
         CancellationToken ct) {
         await RequirePeerAsync(ct);
         return await service.RegisterLocalAsync(request.IncludeMasque, ct);
+    }
+
+    [HttpPost("accounts/import")]
+    public async Task<WarpAccountSummaryResponse> ImportAccount([FromBody] WarpAccountImportRequest request,
+        CancellationToken ct) {
+        await RequirePeerAsync(ct);
+        return await poolService.ImportAccountAsync(localConfiguration.Value.NodeId, request.Name,
+            request.AccountJson, ct);
+    }
+
+    [HttpPost("pool/rescan")]
+    public async Task<bool> RescanPool(CancellationToken ct) {
+        await RequirePeerAsync(ct);
+        return await poolService.TriggerRemoteRescanAsync(ct);
     }
 
     [HttpPost("scans")]

@@ -105,6 +105,8 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<WarpScoutRunner>();
         builder.Services.AddSingleton<WarpScoutService>();
         builder.Services.AddSingleton<WarpScoutMeshClient>();
+        builder.Services.AddSingleton<NodeWarpPoolService>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<NodeWarpPoolService>());
 
         builder.Services.AddSingleton<ProtocolDomainService>();
         builder.Services.AddSingleton<ClusterSettingsService>();

@@ -78,56 +78,37 @@ public sealed class RouterPageTests {
     }
 
     [Fact]
-    public void Reset_discards_discovered_WARP_exits_and_restores_saved_WARP_settings() {
+    public void Reset_restores_saved_declarative_LocalWarp_settings() {
         var state = new RouterEditorState();
-        var nodeId = Guid.NewGuid();
-        var accountId = Guid.NewGuid();
-        var direct = new RouterExit { Name = "Direct", Target = new NodeExitTarget { NodeId = nodeId } };
-        var wireGuard = new WarpWireGuardExitTarget {
-            NodeId = nodeId, AccountId = accountId, EndpointAddress = "192.0.2.1", EndpointPort = 2408,
-            Mtu = 1280, DetourExitId = direct.Id, AmneziaWg = new WarpAmneziaWgOptions { Jc = 4, S1 = 15 }
-        };
-        var masque = new WarpMasqueExitTarget {
-            NodeId = nodeId, AccountId = accountId, EndpointAddress = "2001:db8::1", EndpointPort = 443,
-            Mtu = 1400, HttpVersion = WarpMasqueHttpVersion.H2, ServerName = "warp.example"
+        var localWarp = LocalWarpExitTarget.CreateDefault();
+        localWarp.Protocols = [WarpScanProtocol.AmneziaWg, WarpScanProtocol.Masque];
+        localWarp.SelectionMode = WarpPoolSelectionMode.Hybrid;
+        localWarp.PoolSize = 4;
+        localWarp.ReserveSize = 1;
+        localWarp.BalanceMode = WarpLoadBalanceMode.RoundRobin;
+        localWarp.EgressFilter = new WarpLocationFilter {
+            Mode = WarpLocationFilterMode.AllowOnly, Codes = ["DE", "FI"]
         };
         var router = new RouterSettingsDto {
-            Exits = [direct, new RouterExit { Target = wireGuard }, new RouterExit { Target = masque }]
+            Exits = [new RouterExit { Name = "Local WARP", Target = localWarp }]
         };
         state.MarkClean(router);
 
-        wireGuard.EndpointPort = 443;
-        wireGuard.DetourExitId = null;
-        wireGuard.AmneziaWg!.Jc = 9;
-        masque.EndpointAddress = "2001:db8::2";
-        masque.HttpVersion = WarpMasqueHttpVersion.H3;
-        masque.ServerName = "other.example";
-        var newWireGuard = new RouterExit
-            { Target = new WarpWireGuardExitTarget { AccountId = accountId, NodeId = nodeId } };
-        var newMasque = new RouterExit { Target = new WarpMasqueExitTarget { AccountId = accountId, NodeId = nodeId } };
-        router.Exits.Add(newWireGuard);
-        router.Exits.Add(newMasque);
+        localWarp.PoolSize = 6;
+        localWarp.EgressFilter.Codes.Add("NL");
+        router.Exits.Add(new RouterExit { Target = LocalWarpExitTarget.CreateDefault() });
         state.MarkDirty();
         Assert.True(state.IsDirty);
 
         var reset = state.Reset();
 
         Assert.False(state.IsDirty);
-        Assert.DoesNotContain(reset.Exits, exit => exit.Id == newWireGuard.Id || exit.Id == newMasque.Id);
-        var restoredWireGuard = Assert.IsType<WarpWireGuardExitTarget>(reset.Exits[1].Target);
-        Assert.Equal((nodeId, accountId, "192.0.2.1", 2408),
-            (restoredWireGuard.NodeId, restoredWireGuard.AccountId, restoredWireGuard.EndpointAddress,
-                restoredWireGuard.EndpointPort));
-        Assert.Equal(1280, restoredWireGuard.Mtu);
-        Assert.Equal(direct.Id, restoredWireGuard.DetourExitId);
-        Assert.Equal(4u, Assert.IsType<WarpAmneziaWgOptions>(restoredWireGuard.AmneziaWg).Jc);
-        var restoredMasque = Assert.IsType<WarpMasqueExitTarget>(reset.Exits[2].Target);
-        Assert.Equal((nodeId, accountId, "2001:db8::1", 443),
-            (restoredMasque.NodeId, restoredMasque.AccountId, restoredMasque.EndpointAddress,
-                restoredMasque.EndpointPort));
-        Assert.Equal(1400, restoredMasque.Mtu);
-        Assert.Equal(WarpMasqueHttpVersion.H2, restoredMasque.HttpVersion);
-        Assert.Equal("warp.example", restoredMasque.ServerName);
+        Assert.Single(reset.Exits);
+        var restored = Assert.IsType<LocalWarpExitTarget>(reset.Exits[0].Target);
+        Assert.Equal(4, restored.PoolSize);
+        Assert.Equal(["DE", "FI"], restored.EgressFilter.Codes);
+        Assert.Equal(WarpPoolSelectionMode.Hybrid, restored.SelectionMode);
+        Assert.Equal(WarpLoadBalanceMode.RoundRobin, restored.BalanceMode);
     }
 
     [Theory]
