@@ -3,7 +3,7 @@
     <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
         <div>
             <h2 class="h4 mb-1">Exits</h2>
-            <p class="text-body-secondary mb-0">Local direct, remote node, and LocalWarp egress targets.</p>
+            <p class="text-body-secondary mb-0">Local direct, remote node, and Local WARP pool egress targets.</p>
         </div>
         <button class="btn btn-outline-primary" type="button" @onclick="Add">Add exit</button>
     </div>
@@ -43,7 +43,7 @@
                             @onchange="ChangeKind">
                         <option value="node">Node exit</option>
                         <option value="local">Local direct</option>
-                        <option value="warp">LocalWarp pool</option>
+                        <option value="warp">Local WARP pool</option>
                     </select>
             </div>
 
@@ -63,7 +63,7 @@
             else if (_editing.Target is LocalWarpExitTarget warp)
             {
                 <div class="col-12">
-                    <LocalWarpExitEditor Target="warp" Nodes="Nodes" RouterApi="RouterApi" ExitId="_editing.Id"
+                    <LocalWarpExitEditor Target="warp" Nodes="Nodes" RouterApi="RouterApi"
                                          IsSavedExit="SavedExitIds.Contains(_editing.Id)" Changed="Notify"/>
                 </div>
             }
@@ -131,7 +131,7 @@
     private static string ExitKind(RouterExitTarget target) => target switch
     {
             LocalDirectExitTarget => "Local direct",
-            LocalWarpExitTarget => "LocalWarp pool",
+            LocalWarpExitTarget => "Local WARP pool",
             _ => "Node exit"
     };
 

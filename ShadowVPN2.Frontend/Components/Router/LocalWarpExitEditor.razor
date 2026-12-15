@@ -81,8 +81,8 @@
                                @bind-Value:after="Notify"/>
                 </div>
                 <div class="col-12"><label class="form-label" for="warp-mark">Routing mark</label>
-                    <InputNumber id="warp-mark" class="form-control" @bind-Value="Target.RoutingMark"
-                                 @bind-Value:after="Notify"/>
+                    <InputUInt32 id="warp-mark" class="form-control" min="0" max="4294967295"
+                                 @bind-Value="Target.RoutingMark" @bind-Value:after="Notify"/>
                 </div>
             </div>
         </details>
