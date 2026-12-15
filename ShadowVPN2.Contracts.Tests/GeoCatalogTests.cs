@@ -13,7 +13,11 @@ public sealed class GeoCatalogTests {
         Assert.Equal("Germany", germany.Name);
         Assert.Equal("DE", GeoCountryCatalog.Search("de").First().Code);
         Assert.Contains(GeoCountryCatalog.Search("finland"), country => country.Code == "FI");
-        Assert.Equal(249, GeoCountryCatalog.All.Count);
+        Assert.Equal(250, GeoCountryCatalog.All.Count);
+        Assert.True(GeoCountryCatalog.TryGet("XK", out var kosovo));
+        Assert.Equal("Kosovo", kosovo.Name);
+        Assert.Contains(GeoCountryCatalog.Search("Kosovo"), country => country.Code == "XK");
+        Assert.Contains(CloudflareColocationCatalog.Search("Kosovo"), location => location.Code == "PRN");
     }
 
     [Theory]

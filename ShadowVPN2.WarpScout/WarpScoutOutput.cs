@@ -143,7 +143,7 @@ internal static partial class WarpScoutOutput {
 
     private static double? GetMetric(JsonElement item, string name, double maximum) {
         return item.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.Number &&
-               field.TryGetDouble(out var value) && value >= 0 && value <= maximum
+               field.TryGetDouble(out var value) && double.IsFinite(value) && value >= 0 && value <= maximum
             ? value
             : null;
     }

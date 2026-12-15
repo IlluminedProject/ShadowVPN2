@@ -42,7 +42,9 @@ public sealed class NodeStatusReporterTests(RavenServerFixture server) : IClassF
             CreateDnsCheck(store, options), null, NullLogger<NodeStatusReporter>.Instance);
         await reporter.StartAsync(timeout.Token);
         try {
-            var state = await WaitForReportAsync(reporter, nodeId, timeout.Token);
+            var state = await WaitForReportAsync(reporter, nodeId, timeout.Token, "old");
+            Assert.NotEqual("old", state.InstanceId);
+            Assert.NotNull(state.Warp);
             Assert.Equal(checkedAt, state.Checks["local-warp"].CheckedAt);
         }
         finally { await reporter.StopAsync(timeout.Token); }

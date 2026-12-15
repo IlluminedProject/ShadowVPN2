@@ -63,6 +63,24 @@ public sealed class WarpScoutRunnerTests : IDisposable {
     }
 
     [WarpScoutLinuxFact]
+    public async Task Empty_done_scan_is_accepted_with_nonzero_exit() {
+        var runner = await CreateRunnerAsync("""
+                                             printf '%s\n' '{"event":"done","result":{"version":1,"working":[],"torn":[{"ip":"198.51.100.7","port":2408}]}}'
+                                             exit 1
+                                             """);
+        var events = new List<WarpScanEvent>();
+
+        await runner.ScanAsync(new WarpScanRequest(Guid.NewGuid(), WarpScanProtocol.AmneziaWg), NewAccount(),
+            new InlineProgress(events), _timeout.Token, Guid.NewGuid());
+
+        var endpoint = Assert.Single(Assert.Single(events, item => item.FinalEndpoints is not null).FinalEndpoints!);
+        Assert.Equal("198.51.100.7", endpoint.Ip);
+        Assert.Equal(2408, endpoint.Port);
+        Assert.True(endpoint.TornDown);
+        await AssertWorkspaceRemovedAsync();
+    }
+
+    [WarpScoutLinuxFact]
     public async Task Nonzero_exit_is_reported_without_process_diagnostics_and_cleans_credentials() {
         var runner = await CreateRunnerAsync("""
                                              printf '%s' "$PWD" > "$suite/workspace"

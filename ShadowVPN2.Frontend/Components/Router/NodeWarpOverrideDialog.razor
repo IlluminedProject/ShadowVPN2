@@ -135,13 +135,13 @@
 
     private void ToggleProtocols(bool enabled)
     {
-        _settings.Protocols = enabled ? [.. Node.Settings?.Protocols ?? Global.Protocols] : null;
+        _settings.Protocols = enabled ? [.. Node.Settings?.Protocols is { Count: > 0 } existing ? existing : Global.Protocols] : null;
     }
 
     private void SetProtocol(WarpScanProtocol protocol, bool enabled)
     {
         if (enabled && !_settings.Protocols!.Contains(protocol)) _settings.Protocols.Add(protocol);
-        else if (!enabled) _settings.Protocols!.Remove(protocol);
+        else if (!enabled && _settings.Protocols!.Count > 1) _settings.Protocols.Remove(protocol);
     }
 
     private void ApplySelectionOverride()
@@ -157,12 +157,12 @@
 
     private void ApplyIngressOverride()
     {
-        _settings.IngressFilter = _ingressOverride ? Node.Settings?.IngressFilter ?? new WarpLocationFilter { Mode = Global.IngressFilter.Mode, Codes = [.. Global.IngressFilter.Codes] } : null;
+        _settings.IngressFilter = _ingressOverride ? CloneFilter(Node.Settings?.IngressFilter ?? Global.IngressFilter) : null;
     }
 
     private void ApplyEgressOverride()
     {
-        _settings.EgressFilter = _egressOverride ? Node.Settings?.EgressFilter ?? new WarpLocationFilter { Mode = Global.EgressFilter.Mode, Codes = [.. Global.EgressFilter.Codes] } : null;
+        _settings.EgressFilter = _egressOverride ? CloneFilter(Node.Settings?.EgressFilter ?? Global.EgressFilter) : null;
     }
 
     private void Reset()
@@ -195,6 +195,11 @@
         {
             _busy = false;
         }
+    }
+
+    private static WarpLocationFilter CloneFilter(WarpLocationFilter filter)
+    {
+        return new WarpLocationFilter { Mode = filter.Mode, Codes = [.. filter.Codes] };
     }
 
     private static string FilterSummary(WarpLocationFilter filter)

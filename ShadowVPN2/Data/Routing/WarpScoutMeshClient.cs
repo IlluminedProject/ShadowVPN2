@@ -13,12 +13,13 @@ using ShadowVPN2.Infrastructure.Configurations;
 
 namespace ShadowVPN2.Data.Routing;
 
-public sealed class WarpScoutMeshClient(
+public class WarpScoutMeshClient(
     IDocumentStore documentStore,
     NodeNetworkService network,
     IOptions<LocalConfiguration> localConfiguration,
     ILogger<WarpScoutMeshClient> logger) {
-    public async Task<WarpAccountSummaryResponse> RegisterAsync(Guid nodeId, WarpAccountRegistrationRequest request,
+    public virtual async Task<WarpAccountSummaryResponse> RegisterAsync(Guid nodeId,
+        WarpAccountRegistrationRequest request,
         CancellationToken ct) {
         return await SendAsync<WarpAccountSummaryResponse>(nodeId, HttpMethod.Post,
             "accounts/register", request, ct);
@@ -33,7 +34,7 @@ public sealed class WarpScoutMeshClient(
         return SendAsync<WarpAccountSummaryResponse>(nodeId, HttpMethod.Post, "accounts/import", request, ct);
     }
 
-    public async Task<WarpScanStatus> StartAsync(Guid nodeId, WarpScanRequest request, CancellationToken ct) {
+    public virtual async Task<WarpScanStatus> StartAsync(Guid nodeId, WarpScanRequest request, CancellationToken ct) {
         return await SendAsync<WarpScanStatus>(nodeId, HttpMethod.Post, "scans", request, ct);
     }
 

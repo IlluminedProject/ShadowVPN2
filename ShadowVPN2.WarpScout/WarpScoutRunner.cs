@@ -23,15 +23,18 @@ public sealed class WarpScoutRunner(IOptions<WarpScoutOptions> options, ILogger<
     internal async Task<string> RegisterAsync(bool includeMasque, CancellationToken ct, Guid operationId) {
         ct.ThrowIfCancellationRequested();
         var workspace = CreateWorkspace();
+        var succeeded = false;
         try {
             var accountPath = Path.Combine(workspace.FullName, "account.json");
             // The pinned CLI tries a third-party relay unless explicitly disabled.
             await RunAsync(workspace, ["register", "-account", accountPath, "-plain", "-fresh", "-relay", "none"],
                 operationId, null, 0, false, ct);
-            return await WarpScoutAccount.ReadRegistrationAsync(accountPath, includeMasque, ct);
+            var result = await WarpScoutAccount.ReadRegistrationAsync(accountPath, includeMasque, ct);
+            succeeded = true;
+            return result;
         }
         finally {
-            DeleteWorkspace(workspace);
+            DeleteWorkspace(workspace, succeeded);
         }
     }
 
@@ -76,6 +79,7 @@ public sealed class WarpScoutRunner(IOptions<WarpScoutOptions> options, ILogger<
         var maxTunnelJobs = Math.Clamp(options.Value.MaxTunnelJobs, 1, 64);
         var jobs = Math.Min(tunnelJobs ?? maxTunnelJobs, maxTunnelJobs);
         var workspace = CreateWorkspace();
+        var succeeded = false;
         try {
             var accountPath = Path.Combine(workspace.FullName, "account.json");
             var arguments = GetArguments(operation, protocol, accountPath, jobs, networkInterface, awg, serverName, i1);
@@ -92,27 +96,29 @@ public sealed class WarpScoutRunner(IOptions<WarpScoutOptions> options, ILogger<
                 awg is not null || serverName is not null || i1 is not null);
             try {
                 await RunAsync(workspace, arguments, operationId, line => {
-                    if (isScan) {
-                        if (WarpScoutOutput.ParseScanLine(line) is not { } update) {
-                            ignoredLines++;
-                            return;
-                        }
+                        if (isScan) {
+                            if (WarpScoutOutput.ParseScanLine(line) is not { } update) {
+                                ignoredLines++;
+                                return;
+                            }
 
-                        if (update.Phase is { } nextPhase && nextPhase != phase) {
-                            phase = nextPhase;
-                            logger.LogDebug("WarpScout scan {OperationId} entered phase {Phase} ({Done}/{Total})",
-                                operationId, phase, update.Done, update.Total);
-                        }
+                            if (update.Phase is { } nextPhase && nextPhase != phase) {
+                                phase = nextPhase;
+                                logger.LogDebug("WarpScout scan {OperationId} entered phase {Phase} ({Done}/{Total})",
+                                    operationId, phase, update.Done, update.Total);
+                            }
 
-                        if (update.FinalEndpoints is not null)
-                            final = update;
-                        else
-                            progress.Report(update);
-                    }
-                    else if (WarpScoutOutput.ParseFindLine(line.Span, operation, protocol) is { } result) {
-                        final = result;
-                    }
-                }, isScan ? MaxScanLine : WarpScoutOutput.MaxFindLine, !isScan, ct);
+                            if (update.FinalEndpoints is not null)
+                                final = update;
+                            else
+                                progress.Report(update);
+                        }
+                        else if (WarpScoutOutput.ParseFindLine(line.Span, operation, protocol) is { } result) {
+                            final = result;
+                        }
+                    }, isScan ? MaxScanLine : WarpScoutOutput.MaxFindLine, !isScan, ct,
+                    () => isScan && final?.FinalEndpoints is { } endpoints &&
+                          endpoints.All(endpoint => endpoint.TornDown));
             }
             finally {
                 if (ignoredLines > 0) {
@@ -138,9 +144,11 @@ public sealed class WarpScoutRunner(IOptions<WarpScoutOptions> options, ILogger<
                     ? "WarpScout did not return a scan result."
                     : "WarpScout did not find usable settings.");
             }
+
+            succeeded = true;
         }
         finally {
-            DeleteWorkspace(workspace);
+            DeleteWorkspace(workspace, succeeded);
         }
     }
 
@@ -245,7 +253,7 @@ public sealed class WarpScoutRunner(IOptions<WarpScoutOptions> options, ILogger<
 
     private async Task RunAsync(DirectoryInfo workspace, List<string> arguments, Guid operationId,
         Action<ReadOnlyMemory<char>>? onLine,
-        int maxLine, bool interrupt, CancellationToken ct) {
+        int maxLine, bool interrupt, CancellationToken ct, Func<bool>? allowNonzeroExit = null) {
         var settings = options.Value;
         if (string.IsNullOrWhiteSpace(settings.BinaryPath) || settings.JobTimeout <= TimeSpan.Zero ||
             settings.MaxJobTimeout <= TimeSpan.Zero || settings.MaxJobTimeout > TimeSpan.FromHours(1) ||
@@ -329,7 +337,7 @@ public sealed class WarpScoutRunner(IOptions<WarpScoutOptions> options, ILogger<
         ct.ThrowIfCancellationRequested();
         if (job.IsCancellationRequested)
             throw new ApplicationServiceException(HttpStatusCode.GatewayTimeout, "WarpScout reached the time limit.");
-        if (process.ExitCode != 0) {
+        if (process.ExitCode != 0 && !(process.ExitCode == 1 && allowNonzeroExit?.Invoke() == true)) {
             throw new ApplicationServiceException(HttpStatusCode.BadGateway,
                 $"WarpScout did not complete successfully (exit code {process.ExitCode}).");
         }
@@ -393,11 +401,16 @@ public sealed class WarpScoutRunner(IOptions<WarpScoutOptions> options, ILogger<
         }
     }
 
-    private static void DeleteWorkspace(DirectoryInfo workspace) {
+    private void DeleteWorkspace(DirectoryInfo workspace, bool operationSucceeded) {
         try {
             workspace.Delete(true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+            if (!operationSucceeded) {
+                logger.LogWarning(exception, "Could not remove private WarpScout storage after operation failure");
+                return;
+            }
+
             throw new ApplicationServiceException(HttpStatusCode.InternalServerError,
                 "Could not remove private WarpScout storage.");
         }

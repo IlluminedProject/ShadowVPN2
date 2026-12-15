@@ -172,14 +172,6 @@ public sealed class WarpScoutService(
                 accountId = (await EnsureOrRegisterAccountAsync(registeredOn, IsMasque(protocol), ct)).Id;
             }
 
-            var account = (await accounts.LoadAsync([accountId.Value], ct)).GetValueOrDefault(accountId.Value);
-            if (account is null) {
-                logger.LogWarning(
-                    "Could not start WARP {Operation} on node {NodeId} because account {AccountId} was not found",
-                    operation, nodeId, accountId);
-                throw new AppException(StatusCodes.Status404NotFound, "The WARP account was not found.");
-            }
-
             if (!isLocal) {
                 logger.LogInformation(
                     "Forwarding WARP {Operation} for {Protocol} with account {AccountId} from node {SourceNodeId} to node {NodeId}",
@@ -194,6 +186,14 @@ public sealed class WarpScoutService(
                 logger.LogInformation("Node {NodeId} accepted WARP {Operation} as job {ScanId}", nodeId, operation,
                     remote.ScanId);
                 return remote;
+            }
+
+            var account = (await accounts.LoadAsync([accountId.Value], ct)).GetValueOrDefault(accountId.Value);
+            if (account is null) {
+                logger.LogWarning(
+                    "Could not start WARP {Operation} on node {NodeId} because account {AccountId} was not found",
+                    operation, nodeId, accountId);
+                throw new AppException(StatusCodes.Status404NotFound, "The WARP account was not found.");
             }
 
             var job = new ScanJob(Guid.NewGuid(), nodeId, accountId.Value);

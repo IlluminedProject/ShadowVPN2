@@ -37,6 +37,47 @@ public sealed class NodeWarpPoolServiceTests {
     }
 
     [Fact]
+    public void Pool_matches_accepts_active_pool_with_partial_reserve() {
+        var protocols = new[] { WarpScanProtocol.WireGuard };
+        var pool = Enumerable.Range(0, 4).Select(index => new NodeWarpPoolSlot(Guid.NewGuid(),
+            WarpScanProtocol.WireGuard, $"192.0.2.{index + 1}", 2408, "FRA", "DE", 0, 10, null, null)).ToArray();
+
+        Assert.True(NodeWarpPoolService.PoolMatches(pool, protocols, new WarpLocationFilter(),
+            new WarpLocationFilter(), 3, 5));
+    }
+
+    [Fact]
+    public void Node_settings_override_limit_includes_saved_unrouted_target_defaults() {
+        var target = LocalWarpExitTarget.CreateDefault();
+        target.PoolSize = 12;
+        target.ReserveSize = 4;
+        var settings = new NodeWarpSettings { ReserveSize = 5 };
+        var effectiveTotal = (settings.PoolSize ?? target.PoolSize) + (settings.ReserveSize ?? target.ReserveSize);
+
+        Assert.Equal(17, effectiveTotal);
+        Assert.False(NodeWarpPoolService.IsEffectivePoolSizeValid(
+            settings.PoolSize ?? target.PoolSize, settings.ReserveSize ?? target.ReserveSize));
+    }
+
+    [Theory]
+    [InlineData(WarpPoolSelectionMode.Priority)]
+    [InlineData(WarpPoolSelectionMode.Hybrid)]
+    public void Build_pool_assigns_unique_accounts_to_all_scanned_endpoints(WarpPoolSelectionMode mode) {
+        var scannedAccount = Guid.NewGuid();
+        var accounts = Enumerable.Range(0, 5).Select(_ => Guid.NewGuid()).ToArray();
+        var scanned = Enumerable.Range(0, 5).Select(index =>
+            (scannedAccount, WarpScanProtocol.WireGuard,
+                new WarpScanEndpoint($"192.0.2.{index + 1}", 2408, "DE", "FRA", 0, 10, false),
+                (WarpAmneziaWgOptions?)null, (string?)null)).ToList();
+        var supported = new Dictionary<WarpScanProtocol, Guid[]> { [WarpScanProtocol.WireGuard] = accounts };
+
+        var pool = NodeWarpPoolService.BuildPool(scanned, supported, mode, 5);
+
+        Assert.Equal(5, pool.Count);
+        Assert.Equal(5, pool.Select(slot => slot.AccountId).Distinct().Count());
+    }
+
+    [Fact]
     public void Node_settings_validator_rejects_invalid_override_values() {
         var result = new NodeWarpSettingsValidator().Validate(new NodeWarpSettings {
             PoolSize = -1, ReserveSize = 9, Protocols = [(WarpScanProtocol)99],

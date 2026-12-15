@@ -179,6 +179,11 @@ public sealed class NodeStatusReporter(
             var previous = await session.LoadAsync<EntityNodeRuntimeState>(id, cancellationToken);
             var warpPool = services?.GetService<NodeWarpPoolService>();
             var warp = warpPool?.IsHydrated == true ? warpPool.State : previous?.Warp;
+            if (warp is not null && warpPool?.IsHydrated != true &&
+                previous?.Checks.TryGetValue("local-warp", out var previousWarpCheck) == true) {
+                results["local-warp"] = previousWarpCheck;
+            }
+
             if (warp is not null && warpPool?.IsHydrated == true) {
                 var active = warp.ActivePool.Count;
                 var countries = warp.ActivePool.Select(slot => slot.Country)

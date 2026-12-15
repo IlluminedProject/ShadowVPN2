@@ -66,11 +66,11 @@ public sealed class NodeWarpPoolService(
             var node = await session.Query<EntityClusterNode>().FirstOrDefaultAsync(item => item.NodeId == nodeId, ct)
                        ?? throw new AppException(StatusCodes.Status404NotFound, "The cluster node was not found.");
             var router = (await globalConfiguration.GetAsync(ct)).Router;
-            var targets = GetUsedTargets(router, nodeId);
-            var target = targets.Count == 0 ? null : targets[0].Target;
+            var target = GetUsedTargets(router, nodeId).FirstOrDefault().Target ??
+                         router.Exits.Select(exit => exit.Target).OfType<LocalWarpExitTarget>().FirstOrDefault();
             var poolSize = settings.PoolSize ?? target?.PoolSize ?? 3;
             var reserveSize = settings.ReserveSize ?? target?.ReserveSize ?? 2;
-            if (poolSize + reserveSize > 16) {
+            if (!IsEffectivePoolSizeValid(poolSize, reserveSize)) {
                 throw new AppException(StatusCodes.Status400BadRequest,
                     "Effective WARP pool and reserve size must total at most 16 slots.");
             }
@@ -270,7 +270,7 @@ public sealed class NodeWarpPoolService(
         var ingress = Normalize(settings?.IngressFilter ?? target.IngressFilter);
         var egress = Normalize(settings?.EgressFilter ?? target.EgressFilter);
         var mode = settings?.SelectionMode ?? target.SelectionMode;
-        var effectiveDesired = Math.Min(desired, state.AccountIds.Count);
+        var effectiveDesired = desired;
         foreach (var protocol in protocols) {
             var accountIds = supportedAccounts[protocol];
             if (accountIds.Length == 0) continue;
@@ -286,14 +286,15 @@ public sealed class NodeWarpPoolService(
                     _ => null
                 };
                 var result = await ScanProtocolAsync(protocol, account, awg, sni, ct);
-                if (protocol == WarpScanProtocol.AmneziaWg && !result.Any(item => !item.TornDown)) {
+                if (ShouldEscalate(protocol, result.Count(item => !item.TornDown)) &&
+                    protocol == WarpScanProtocol.AmneziaWg) {
                     var junk = await FindJunkAsync(account, ct);
                     if (junk.BestAmneziaWg is { } found) state.DiscoveredAmneziaWg = found;
                     result = await ScanProtocolAsync(protocol, account, state.DiscoveredAmneziaWg, null, ct);
                 }
 
-                if (protocol is WarpScanProtocol.Masque or WarpScanProtocol.MasqueH2 &&
-                    !result.Any(item => !item.TornDown)) {
+                if (ShouldEscalate(protocol, result.Count(item => !item.TornDown)) &&
+                    protocol is WarpScanProtocol.Masque or WarpScanProtocol.MasqueH2) {
                     var sniResult = await FindSniAsync(protocol, accountId, ct);
                     if (!string.IsNullOrWhiteSpace(sniResult.BestServerName)) {
                         if (protocol == WarpScanProtocol.Masque) state.DiscoveredMasqueSni = sniResult.BestServerName;
@@ -340,27 +341,12 @@ public sealed class NodeWarpPoolService(
         state.SeenEgressCountries = Count(alive, endpoint => endpoint.Country);
         var eligible = all.Where(row => Match(ingress, row.Endpoint.Colocation) &&
                                         Match(egress, row.Endpoint.Country)).ToList();
-        var candidates = BuildPoolCandidates(eligible, mode);
-        var maximum = Math.Min(desired, candidates.Count);
-        var usedAccountIds = new HashSet<Guid>();
-        var pool = new List<NodeWarpPoolSlot>(maximum);
-        if (maximum == 0) candidates.Clear();
+        var pool = BuildPool(eligible, supportedAccounts, mode, desired);
 
-        foreach (var candidate in candidates) {
-            var accountId = supportedAccounts[candidate.Protocol]
-                .FirstOrDefault(id => !usedAccountIds.Contains(id));
-            if (accountId == Guid.Empty || !loaded.ContainsKey(accountId)) continue;
-            usedAccountIds.Add(accountId);
-            pool.Add(new NodeWarpPoolSlot(accountId, candidate.Protocol, candidate.Endpoint.Ip,
-                candidate.Endpoint.Port, candidate.Endpoint.Colocation, candidate.Endpoint.Country,
-                candidate.Endpoint.LossPercent, candidate.Endpoint.RttMilliseconds, candidate.Awg, candidate.Sni));
-            if (pool.Count == maximum) break;
-        }
-
-        var healthy = state.ActivePool.Count == effectiveDesired && effectiveDesired > 0 &&
+        var healthy = state.ActivePool.Count >= poolSize &&
                       (await routerRuntime.GetStatusAsync(localConfiguration.Value.NodeId, ct))?.Exits
                       .Any(exit => _exitIds.Contains(exit.ExitId) && exit.Available) == true;
-        var settingsMatch = PoolMatches(state.ActivePool, protocols, ingress, egress, effectiveDesired);
+        var settingsMatch = PoolMatches(state.ActivePool, protocols, ingress, egress, poolSize, desired);
         var changed = policyChanged || _policyChanged || !settingsMatch;
         var swapAllowed = manual || changed || state.ActivePool.Count == 0 || (!healthy &&
                                                                                (!state.LastPoolSwapAt.HasValue ||
@@ -370,20 +356,28 @@ public sealed class NodeWarpPoolService(
         state.LastScanAt = DateTimeOffset.UtcNow;
         if (!unavailable && state.LastError == "WARP registration unavailable; using saved accounts")
             state.LastError = null;
-        if (pool.Count == 0) {
-            swapAllowed = false;
-            if (manual || changed || state.ActivePool.Count == 0) {
-                state.ActivePool = [];
-                state.LastPoolSwapAt = DateTimeOffset.UtcNow;
-                state.Phase = NodeWarpPhase.Failed;
-                swapAllowed = true;
+        if (pool.Count < poolSize) {
+            if (pool.Count == 0) {
+                swapAllowed = false;
+                if (manual || changed || state.ActivePool.Count == 0) {
+                    state.ActivePool = [];
+                    state.LastPoolSwapAt = DateTimeOffset.UtcNow;
+                    state.Phase = NodeWarpPhase.Failed;
+                    swapAllowed = true;
+                }
+                else state.Phase = NodeWarpPhase.Degraded;
             }
-            else state.Phase = NodeWarpPhase.Degraded;
+            else if (swapAllowed) {
+                state.ActivePool = pool;
+                state.LastPoolSwapAt = DateTimeOffset.UtcNow;
+                state.Phase = NodeWarpPhase.Degraded;
+            }
+            else state.Phase = healthy ? NodeWarpPhase.Ready : NodeWarpPhase.Degraded;
         }
         else if (swapAllowed) {
             state.ActivePool = pool;
             state.LastPoolSwapAt = DateTimeOffset.UtcNow;
-            state.Phase = pool.Count == effectiveDesired ? NodeWarpPhase.Ready : NodeWarpPhase.Degraded;
+            state.Phase = pool.Count >= poolSize ? NodeWarpPhase.Ready : NodeWarpPhase.Degraded;
         }
         else state.Phase = healthy ? NodeWarpPhase.Ready : NodeWarpPhase.Degraded;
 
@@ -392,14 +386,38 @@ public sealed class NodeWarpPoolService(
         if (swapAllowed) await services.GetRequiredService<SingBoxService>().RegenerateAndApplyConfigAsync(ct);
     }
 
-    private static bool PoolMatches(IReadOnlyList<NodeWarpPoolSlot> pool, IReadOnlyList<WarpScanProtocol> protocols,
-        WarpLocationFilter ingress, WarpLocationFilter egress, int desired) {
-        return pool.Count == desired && pool.All(slot => protocols.Contains(slot.Protocol) &&
-                                                         Match(ingress, slot.Colocation) &&
-                                                         Match(egress, slot.Country));
+    internal static bool PoolMatches(IReadOnlyList<NodeWarpPoolSlot> pool, IReadOnlyList<WarpScanProtocol> protocols,
+        WarpLocationFilter ingress, WarpLocationFilter egress, int poolSize, int desired) {
+        return pool.Count >= poolSize && pool.Count <= desired && pool.All(slot => protocols.Contains(slot.Protocol) &&
+            Match(ingress, slot.Colocation) &&
+            Match(egress, slot.Country));
     }
 
-    private static List<(WarpScanProtocol Protocol, WarpScanEndpoint Endpoint,
+    internal static List<NodeWarpPoolSlot> BuildPool(
+        List<(Guid AccountId, WarpScanProtocol Protocol, WarpScanEndpoint Endpoint,
+            WarpAmneziaWgOptions? Awg, string? Sni)> scanned,
+        IReadOnlyDictionary<WarpScanProtocol, Guid[]> supportedAccounts,
+        WarpPoolSelectionMode mode, int maximum) {
+        if (maximum <= 0) return [];
+
+        var candidates = BuildPoolCandidates(scanned, mode);
+        var usedAccountIds = new HashSet<Guid>();
+        var pool = new List<NodeWarpPoolSlot>(Math.Min(maximum, candidates.Count));
+        foreach (var candidate in candidates) {
+            if (!supportedAccounts.TryGetValue(candidate.Protocol, out var accountIds)) continue;
+            var accountId = accountIds.FirstOrDefault(id => !usedAccountIds.Contains(id));
+            if (accountId == Guid.Empty) continue;
+            usedAccountIds.Add(accountId);
+            pool.Add(new NodeWarpPoolSlot(accountId, candidate.Protocol, candidate.Endpoint.Ip,
+                candidate.Endpoint.Port, candidate.Endpoint.Colocation, candidate.Endpoint.Country,
+                candidate.Endpoint.LossPercent, candidate.Endpoint.RttMilliseconds, candidate.Awg, candidate.Sni));
+            if (pool.Count == maximum) break;
+        }
+
+        return pool;
+    }
+
+    private static List<(Guid AccountId, WarpScanProtocol Protocol, WarpScanEndpoint Endpoint,
         WarpAmneziaWgOptions? Awg, string? Sni)> BuildPoolCandidates(
         List<(Guid AccountId, WarpScanProtocol Protocol, WarpScanEndpoint Endpoint,
             WarpAmneziaWgOptions? Awg, string? Sni)> scanned, WarpPoolSelectionMode mode) {
@@ -407,13 +425,13 @@ public sealed class NodeWarpPoolService(
             group => group.GroupBy(row => (row.Endpoint.Ip, row.Endpoint.Port))
                 .Select(group => group.OrderBy(row => row.Endpoint.LossPercent ?? double.PositiveInfinity)
                     .ThenBy(row => row.Endpoint.RttMilliseconds ?? double.PositiveInfinity).First()).ToList());
-        var result = new List<(WarpScanProtocol Protocol, WarpScanEndpoint Endpoint,
+        var result = new List<(Guid AccountId, WarpScanProtocol Protocol, WarpScanEndpoint Endpoint,
             WarpAmneziaWgOptions? Awg, string? Sni)>();
         var protocols = scanned.Select(row => row.Protocol).Distinct().ToArray();
         if (mode == WarpPoolSelectionMode.Priority) {
             foreach (var protocol in protocols) {
                 if (!endpointsByProtocol.TryGetValue(protocol, out var list) || list.Count == 0) continue;
-                result.AddRange(list.Select(row => (protocol, row.Endpoint, row.Awg, row.Sni)));
+                result.AddRange(list.Select(row => (row.AccountId, protocol, row.Endpoint, row.Awg, row.Sni)));
             }
 
             return result;
@@ -428,11 +446,16 @@ public sealed class NodeWarpPoolService(
                     continue;
                 var row = list[indices[protocol]++];
                 if (usedEndpoints.Add((row.Endpoint.Ip, row.Endpoint.Port)))
-                    result.Add((protocol, row.Endpoint, row.Awg, row.Sni));
+                    result.Add((row.AccountId, protocol, row.Endpoint, row.Awg, row.Sni));
             }
         }
 
         return result;
+    }
+
+    internal static bool ShouldEscalate(WarpScanProtocol protocol, int liveEndpointCount) {
+        return liveEndpointCount == 0 && protocol is WarpScanProtocol.AmneziaWg or WarpScanProtocol.Masque or
+            WarpScanProtocol.MasqueH2;
     }
 
     private async Task<ScanResult> ScanProtocolAsync(WarpScanProtocol protocol, EntityWarpAccount account,
@@ -537,6 +560,10 @@ public sealed class NodeWarpPoolService(
             MasquePrivateKey = account.MasquePrivateKey, MasquePeerPublicKey = account.MasquePeerPublicKey,
             MasqueIpv4 = account.MasqueIpv4, MasqueIpv6 = account.MasqueIpv6
         };
+    }
+
+    internal static bool IsEffectivePoolSizeValid(int poolSize, int reserveSize) {
+        return poolSize + reserveSize <= 16;
     }
 
     internal static bool ShouldActivate(bool routerEnabled, LocalWarpExitTarget? target, bool disabled, bool forceScan,

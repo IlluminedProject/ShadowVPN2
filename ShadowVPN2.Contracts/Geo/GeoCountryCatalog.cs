@@ -285,6 +285,7 @@ public static class GeoCountryCatalog {
                             Virgin Islands, U.S.|VI
                             Wallis and Futuna|WF
                             Western Sahara|EH
+                            Kosovo|XK
                             Yemen|YE
                             Zambia|ZM
                             Zimbabwe|ZW
