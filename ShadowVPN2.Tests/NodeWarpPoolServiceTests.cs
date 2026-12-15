@@ -28,6 +28,15 @@ public sealed class NodeWarpPoolServiceTests {
     }
 
     [Fact]
+    public void Manual_scan_activates_saved_WARP_exit_even_when_route_does_not_use_it() {
+        var target = LocalWarpExitTarget.CreateDefault();
+        Assert.True(NodeWarpPoolService.ShouldActivate(true, target, false, true, false));
+        Assert.False(NodeWarpPoolService.ShouldActivate(true, target, true, true, false));
+        Assert.False(NodeWarpPoolService.ShouldActivate(false, target, false, true, false));
+        Assert.False(NodeWarpPoolService.ShouldActivate(true, null, false, true, false));
+    }
+
+    [Fact]
     public void Node_settings_validator_rejects_invalid_override_values() {
         var result = new NodeWarpSettingsValidator().Validate(new NodeWarpSettings {
             PoolSize = -1, ReserveSize = 9, Protocols = [(WarpScanProtocol)99],

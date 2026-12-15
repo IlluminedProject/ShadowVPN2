@@ -157,12 +157,8 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
         validator.RuleFor(x => x.ReserveSize).InclusiveBetween(0, 8);
         validator.RuleFor(x => x).Must(x => x.PoolSize + x.ReserveSize <= 16)
             .WithMessage("LocalWarp pool and reserve size must total at most 16 slots");
-        validator.RuleFor(x => x.Mtu).Must(mtu => mtu is null or >= 1280 and <= 1500)
-            .WithMessage("LocalWarp MTU must be between 1280 and 1500");
         validator.RuleFor(x => x.IngressFilter).NotNull().SetValidator(CreateLocationFilterValidator());
         validator.RuleFor(x => x.EgressFilter).NotNull().SetValidator(CreateLocationFilterValidator());
-        validator.RuleFor(x => x.Inet4BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetwork));
-        validator.RuleFor(x => x.Inet6BindAddress).Must(address => IsAddress(address, AddressFamily.InterNetworkV6));
         return validator;
     }
 

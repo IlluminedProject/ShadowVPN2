@@ -14,7 +14,6 @@ public sealed class WarpExitValidationTests {
             PoolSize = 8,
             ReserveSize = 4,
             BalanceMode = WarpLoadBalanceMode.LowestLatency,
-            Mtu = 1380,
             IngressFilter = new WarpLocationFilter {
                 Mode = WarpLocationFilterMode.AllowOnly,
                 Codes = [" fra ", "hel"]
@@ -22,9 +21,7 @@ public sealed class WarpExitValidationTests {
             EgressFilter = new WarpLocationFilter {
                 Mode = WarpLocationFilterMode.Exclude,
                 Codes = [" ru ", "nl"]
-            },
-            Inet4BindAddress = "192.0.2.10",
-            Inet6BindAddress = "2001:db8::10"
+            }
         };
 
         Validate(target).Errors.Should().BeEmpty();
@@ -55,19 +52,6 @@ public sealed class WarpExitValidationTests {
         Validate(empty).Errors.Should().Contain(error => error.PropertyName == "Router.Exits[0].Target.Protocols");
         Validate(duplicate).Errors.Should().Contain(error => error.PropertyName == "Router.Exits[0].Target.Protocols");
         Validate(unknown).Errors.Should().Contain(error => error.PropertyName == "Router.Exits[0].Target.Protocols");
-    }
-
-    [Theory]
-    [InlineData(1279)]
-    [InlineData(1501)]
-    public void Rejects_out_of_range_LocalWarp_MTU(int mtu) {
-        Validate(new LocalWarpExitTarget { Mtu = mtu }).Errors.Should()
-            .Contain(error => error.PropertyName == "Router.Exits[0].Target.Mtu");
-    }
-
-    [Fact]
-    public void Accepts_null_LocalWarp_MTU() {
-        Validate(LocalWarpExitTarget.CreateDefault()).Errors.Should().BeEmpty();
     }
 
     [Fact]
@@ -106,17 +90,6 @@ public sealed class WarpExitValidationTests {
 
         Validate(target).Errors.Should()
             .Contain(error => error.PropertyName == "Router.Exits[0].Target.IngressFilter.Codes");
-    }
-
-    [Theory]
-    [InlineData("not-an-ip", null)]
-    [InlineData("2001:db8::1", null)]
-    [InlineData(null, "192.0.2.1")]
-    [InlineData(null, "not-an-ip")]
-    public void Rejects_invalid_or_wrong_family_bind_addresses(string? ipv4, string? ipv6) {
-        var target = new LocalWarpExitTarget { Inet4BindAddress = ipv4, Inet6BindAddress = ipv6 };
-
-        Validate(target).IsValid.Should().BeFalse();
     }
 
     [Fact]

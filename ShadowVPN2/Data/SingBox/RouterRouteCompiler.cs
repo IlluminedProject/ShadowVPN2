@@ -176,7 +176,7 @@ public sealed class RouterRouteCompiler {
                         if (!account.HasWireGuard) continue;
                         var awg = slot.Protocol == WarpScanProtocol.AmneziaWg ? slot.AmneziaWg : null;
                         endpoints.Add(new WireGuardEndpointConfig {
-                            Tag = slotTag, System = false, Mtu = target.Mtu,
+                            Tag = slotTag, System = false,
                             Address = WarpAddresses(account.WireGuardIpv4, account.WireGuardIpv6),
                             PrivateKey = account.WireGuardPrivateKey!,
                             Peers = [
@@ -189,8 +189,6 @@ public sealed class RouterRouteCompiler {
                                 }
                             ],
                             BindInterface = localNode.Warp?.BindInterface,
-                            Inet4BindAddress = target.Inet4BindAddress, Inet6BindAddress = target.Inet6BindAddress,
-                            RoutingMark = target.RoutingMark,
                             Jc = awg?.Jc, Jmin = awg?.Jmin, Jmax = awg?.Jmax,
                             S1 = awg?.S1, S2 = awg?.S2, S3 = awg?.S3, S4 = awg?.S4,
                             H1 = awg?.H1, H2 = awg?.H2, H3 = awg?.H3, H4 = awg?.H4,
@@ -207,11 +205,9 @@ public sealed class RouterRouteCompiler {
                             Tag = slotTag, Server = slot.EndpointAddress, ServerPort = slot.EndpointPort,
                             Profile = "cloudflare", VHttp = slot.Protocol == WarpScanProtocol.Masque ? "h3" : "h2",
                             PrivateKey = account.MasquePrivateKey!, PublicKey = account.MasquePeerPublicKey!,
-                            Ip = account.MasqueIpv4, Ipv6 = account.MasqueIpv6, Mtu = target.Mtu,
+                            Ip = account.MasqueIpv4, Ipv6 = account.MasqueIpv6,
                             Tls = new ClientTlsConfig { Enabled = true, ServerName = slot.ServerName },
                             BindInterface = localNode.Warp?.BindInterface,
-                            Inet4BindAddress = target.Inet4BindAddress, Inet6BindAddress = target.Inet6BindAddress,
-                            RoutingMark = target.RoutingMark
                         });
                         slotTags.Add(slotTag);
                         break;

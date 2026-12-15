@@ -11,7 +11,8 @@
     {
         <div class="d-flex flex-wrap gap-2">@foreach (var location in SeenLocations)
             {
-                <span class="badge text-bg-secondary" title="@Title(location.Code)">@FormatSeen(location)</span>
+                <span class="badge text-bg-secondary"
+                      title="@Title(location.Code)">@Flag(location.Code) @FormatSeen(location)</span>
             }
         </div>
     }
@@ -23,7 +24,7 @@
                 <button type="button"
                         class="btn btn-sm @(Filter.Codes.Contains(location.Code, StringComparer.OrdinalIgnoreCase) ? Filter.Mode == WarpLocationFilterMode.Exclude ? "btn-warning" : "btn-primary" : Filter.Mode == WarpLocationFilterMode.Exclude ? "btn-outline-warning" : "btn-outline-primary")"
                         title="@Title(location.Code)"
-                        @onclick="() => Toggle(location.Code)">@FormatSeen(location)</button>
+                        @onclick="() => Toggle(location.Code)">@Flag(location.Code) @FormatSeen(location)</button>
             }
             @foreach (var selectedCode in Filter.Codes.Where(selectedCode => !SeenLocations.Any(item => item.Code.Equals(selectedCode, StringComparison.OrdinalIgnoreCase))))
             {
@@ -73,7 +74,7 @@
         {
             var query = _query.Trim();
             var seen = SeenLocations.Where(x => x.Code.Contains(query, StringComparison.OrdinalIgnoreCase) && !Filter.Codes.Contains(x.Code, StringComparer.OrdinalIgnoreCase))
-                .Select(x => (x.Code, Label: $"{FormatSeen(x)} · seen"));
+                    .Select(x => (x.Code, Label: $"{Flag(x.Code)} {FormatSeen(x)} · seen"));
             var catalog = IsIngress
                 ? CloudflareColocationCatalog.Search(query).Select(FormatColocation)
                 : GeoCountryCatalog.Search(query).Select(x => (x.Code, Label: $"{x.FlagEmoji} {x.Code} — {x.Name}"));
@@ -174,7 +175,7 @@
 
     private string FormatSeen(NodeWarpLocationCount item)
     {
-        return $"{Flag(item.Code)} {item.Code} · {item.Count} · {(item.MinRttMilliseconds is double rtt ? $"{rtt:0}ms" : "—")}";
+        return $"{item.Code} · {item.Count} · {(item.MinRttMilliseconds is double rtt ? $"{rtt:0}ms" : "—")}";
     }
 
 }

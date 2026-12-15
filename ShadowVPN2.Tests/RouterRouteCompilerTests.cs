@@ -355,7 +355,7 @@ public sealed class RouterRouteCompilerTests {
             .Which;
         endpoint.Tag.Should().Be(exitTag + "-s0");
         endpoint.System.Should().BeFalse();
-        endpoint.Mtu.Should().Be(1280);
+        endpoint.Mtu.Should().BeNull();
         endpoint.BindInterface.Should().Be("warp0");
         endpoint.Jc.Should().Be(3);
         endpoint.Peers.Should().ContainSingle().Which.Address.Should().Be("192.0.2.10");
@@ -509,7 +509,6 @@ public sealed class RouterRouteCompilerTests {
         target.PoolSize = 2;
         target.ReserveSize = 0;
         target.BalanceMode = balanceMode;
-        target.Mtu = 1280;
         return target;
     }
 

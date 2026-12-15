@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Components;
 using ShadowVPN2.Contracts.Geo;
+using ShadowVPN2.Contracts.Nodes;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Frontend.Components.Router;
 using ShadowVPN2.Frontend.Pages;
@@ -127,6 +128,17 @@ public sealed class RouterPageTests {
         var helsinki = Assert.Single(aggregated, item => item.Code == "HEL");
         Assert.Equal(3, helsinki.Count);
         Assert.Null(helsinki.MinRttMilliseconds);
+    }
+
+    [Fact]
+    public void Local_warp_scan_all_selects_only_fresh_nodes() {
+        var fresh = new NodeResponse
+            { Id = "fresh", NodeId = Guid.NewGuid(), Name = "Fresh", RuntimeStatus = NodeRuntimeStatus.Fresh };
+        var stale = new NodeResponse
+            { Id = "stale", NodeId = Guid.NewGuid(), Name = "Stale", RuntimeStatus = NodeRuntimeStatus.Stale };
+        var selected = LocalWarpExitEditor.SelectOnlineNodes([fresh, stale]);
+        Assert.Single(selected);
+        Assert.Equal(fresh.NodeId, selected[0].NodeId);
     }
 
     [Fact]

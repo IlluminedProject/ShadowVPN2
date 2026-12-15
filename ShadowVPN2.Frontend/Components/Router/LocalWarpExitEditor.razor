@@ -1,39 +1,34 @@
 @using ShadowVPN2.Contracts.Geo
 <div class="vstack gap-3">
-    <section class="border rounded p-3">
-        <h3 class="h6">Protocols and selection</h3>
-        <div class="d-flex flex-wrap gap-3">
-            @foreach (var protocol in Enum.GetValues<WarpScanProtocol>())
-            {
-                <label class="form-check"><input class="form-check-input" type="checkbox"
-                                                 checked="@Target.Protocols.Contains(protocol)"
-                                                 @onchange="args => SetProtocol(protocol, args.Value is true)"/> <span
-                        class="form-check-label">@ProtocolName(protocol)</span></label>
-            }
-        </div>
-        <label class="form-label" for="warp-selection">Pool selection</label>
-        <select id="warp-selection" class="form-select" @bind="Target.SelectionMode" @bind:after="Notify">
-            @foreach (var mode in Enum.GetValues<WarpPoolSelectionMode>())
-            {
-                <option value="@mode">@mode</option>
-            }
-        </select>
-        @if (Target.SelectionMode == WarpPoolSelectionMode.Priority)
-        {
-            <div class="d-flex flex-wrap gap-2 mt-2">@for (var index = 0; index < Target.Protocols.Count; index++)
+    <details class="border rounded p-3" open="@(!IsSavedExit)">
+        <summary class="h6 mb-0">Protocols and selection</summary>
+        <div class="mt-3">
+            <div class="d-flex flex-column gap-2" @ondragover:preventDefault>
+                @foreach (var protocol in ProtocolOrder)
                 {
-                    var i = index;
-                    <span class="badge text-bg-secondary">@Target.Protocols[i] <button type="button" class="btn btn-sm"
-                                                                                       aria-label="Move up"
-                                                                                       disabled="@(i == 0)"
-                                                                                       @onclick="() => Move(i, -1)">↑</button><button
-                            type="button" class="btn btn-sm" aria-label="Move down"
-                            disabled="@(i == Target.Protocols.Count - 1)" @onclick="() => Move(i, 1)">↓</button></span>
+                    <div class="d-flex align-items-center gap-2 border rounded p-2" draggable="true"
+                         @ondragstart="() => _draggedProtocol = protocol"
+                         @ondrop="() => DropProtocol(protocol)">
+                        <span class="text-body-secondary" aria-hidden="true">⠿</span>
+                        <input class="form-check-input mt-0" type="checkbox" id="protocol-@protocol"
+                               checked="@Target.Protocols.Contains(protocol)"
+                               @onchange="args => SetProtocol(protocol, args.Value is true)"/>
+                        <label class="form-check-label flex-grow-1"
+                               for="protocol-@protocol">@ProtocolName(protocol)</label>
+                    </div>
                 }
             </div>
-        }
-        <p class="form-text mb-0">AmneziaWG junk/I1 and MASQUE SNI are selected automatically.</p>
-    </section>
+            <label class="form-label mt-3" for="warp-selection">Pool selection</label>
+            <select id="warp-selection" class="form-select" @bind="Target.SelectionMode" @bind:after="Notify">
+                @foreach (var mode in Enum.GetValues<WarpPoolSelectionMode>())
+                {
+                    <option value="@mode">@mode</option>
+                }
+            </select>
+            <p class="form-text mb-0">Drag to set Priority order. Hybrid uses all enabled protocols. AmneziaWG junk/I1
+                and MASQUE SNI are selected automatically.</p>
+        </div>
+    </details>
 
     <section class="border rounded p-3">
         <h3 class="h6">Pool and balancing</h3>
@@ -47,45 +42,17 @@
                              @bind-Value:after="Notify"/>
             </div>
             <div class="col-sm-4"><span class="form-label d-block">Slots</span><span
-                    class="badge @(Target.PoolSize + Target.ReserveSize <= 16 ? "text-bg-success" : "text-bg-danger")">@Target.PoolSize + @Target.ReserveSize / 16</span>
+                        class="badge @(Target.PoolSize + Target.ReserveSize <= 16 ? "text-bg-success" : "text-bg-danger")">@Target.PoolSize + @Target.ReserveSize / 16</span>
             </div>
-            <div class="col-md-6"><label class="form-label" for="warp-balance">Balance mode</label><select
-                    id="warp-balance" class="form-select" @bind="Target.BalanceMode" @bind:after="Notify">
+            <div class="col-12"><label class="form-label" for="warp-balance">Balance mode</label>
+                <select id="warp-balance" class="form-select" @bind="Target.BalanceMode" @bind:after="Notify">
                     <option value="Sticky">Sticky (client + domain)</option>
                     <option value="RoundRobin">Round-Robin</option>
                     <option value="Failover">Failover</option>
                     <option value="LowestLatency">Lowest latency</option>
-                </select></div>
-        </div>
-        <details class="mt-3">
-            <summary>Advanced</summary>
-            <div class="row g-3 mt-1">
-                <div class="col-sm-4"><label class="form-label" for="warp-mtu">MTU (optional)</label>
-                    <InputNumber id="warp-mtu" class="form-control" @bind-Value="Target.Mtu"
-                                 @bind-Value:after="Notify"/>
-                </div>
-                <div class="col-sm-8"><label class="form-label" for="warp-registration">Registration node</label><select
-                        id="warp-registration" class="form-select"
-                        value="@(Target.RegistrationNodeId?.ToString() ?? "")" @onchange="SetRegistration">
-                        <option value="">Auto (local → online peer)</option>
-                        @foreach (var node in Nodes)
-                        {
-                            <option value="@node.NodeId">@node.Name</option>
-                        }</select></div>
-                <div class="col-md-6"><label class="form-label" for="warp-v4">IPv4 bind address</label>
-                    <InputText id="warp-v4" class="form-control" @bind-Value="Target.Inet4BindAddress"
-                               @bind-Value:after="Notify"/>
-                </div>
-                <div class="col-md-6"><label class="form-label" for="warp-v6">IPv6 bind address</label>
-                    <InputText id="warp-v6" class="form-control" @bind-Value="Target.Inet6BindAddress"
-                               @bind-Value:after="Notify"/>
-                </div>
-                <div class="col-12"><label class="form-label" for="warp-mark">Routing mark</label>
-                    <InputUInt32 id="warp-mark" class="form-control" min="0" max="4294967295"
-                                 @bind-Value="Target.RoutingMark" @bind-Value:after="Notify"/>
-                </div>
+                </select>
             </div>
-        </details>
+        </div>
     </section>
 
     <section class="border rounded p-3">
@@ -131,7 +98,7 @@
         }
         else
         {
-            <div class="table-responsive mt-3">
+            <div class="table-responsive mt-3" role="region" aria-label="WARP node states" tabindex="0">
                 <table class="table table-sm align-middle">
                     <thead>
                     <tr>
@@ -241,6 +208,8 @@
     private Task? _pollTask;
     private bool _busy, _loading = true;
     private string? _error;
+    private WarpScanProtocol? _draggedProtocol;
+    private IReadOnlyList<WarpScanProtocol> ProtocolOrder => Enum.GetValues<WarpScanProtocol>().OrderBy(protocol => Target.Protocols.IndexOf(protocol) < 0 ? int.MaxValue : Target.Protocols.IndexOf(protocol)).ToArray();
     private IReadOnlyList<NodeWarpLocationCount> SeenIngress => Aggregate(_warpNodes.SelectMany(node => node.State?.SeenIngressColocations ?? []));
     private IReadOnlyList<NodeWarpLocationCount> SeenEgress => Aggregate(_warpNodes.SelectMany(node => node.State?.SeenEgressCountries ?? []));
     private async Task Notify()
@@ -251,12 +220,12 @@
     protected override async Task OnInitializedAsync()
     {
         await Refresh();
-        StartPollingIfNeeded();
+        StartPollingIfNeeded(force: IsSavedExit);
     }
 
-    private void StartPollingIfNeeded()
+    private void StartPollingIfNeeded(bool force = false)
     {
-        if ((_pollTask is null || _pollTask.IsCompleted) && _warpNodes.Any(x => IsScanning(x.State))) _pollTask = PollWhileScanningAsync(_lifetime.Token);
+        if ((_pollTask is null || _pollTask.IsCompleted) && (force || _warpNodes.Any(x => IsScanning(x.State)))) _pollTask = PollWhileScanningAsync(_lifetime.Token);
     }
 
     private async Task PollWhileScanningAsync(CancellationToken ct)
@@ -267,7 +236,7 @@
             while (await timer.WaitForNextTickAsync(ct))
             {
                 await Refresh();
-                if (!_warpNodes.Any(x => IsScanning(x.State))) break;
+                if (!IsSavedExit && !_warpNodes.Any(x => IsScanning(x.State))) break;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -293,14 +262,32 @@
         }
     }
 
+    public static IReadOnlyList<NodeResponse> SelectOnlineNodes(IEnumerable<NodeResponse> nodes) =>
+            nodes.Where(node => node.RuntimeStatus == NodeRuntimeStatus.Fresh).ToArray();
+
     private async Task ScanAll()
     {
         _busy = true;
         try
         {
-            foreach (var item in _warpNodes) await RouterApi.RescanNodeWarpAsync(item.NodeId, _lifetime.Token);
+            var onlineNodes = SelectOnlineNodes(Nodes);
+            var failed = new List<string>();
+            foreach (var node in onlineNodes)
+            {
+                try
+                {
+                    await RouterApi.RescanNodeWarpAsync(node.NodeId, _lifetime.Token);
+                }
+                catch (ApplicationServiceException)
+                {
+                    failed.Add(node.Name);
+                }
+            }
             await Refresh();
-            StartPollingIfNeeded();
+            StartPollingIfNeeded(onlineNodes.Count > 0);
+            _error = failed.Count == 0
+                    ? onlineNodes.Count == 0 ? "No online nodes are available to scan." : null
+                    : $"Scan could not be started on: {string.Join(", ", failed)}.";
         }
         catch (ApplicationServiceException)
         {
@@ -317,9 +304,9 @@
         _busy = true;
         try
         {
+            StartPollingIfNeeded(true);
             await RouterApi.RescanNodeWarpAsync(id, _lifetime.Token);
             await Refresh();
-            StartPollingIfNeeded();
         }
         catch (ApplicationServiceException)
         {
@@ -372,6 +359,19 @@
     {
         if (enabled && !Target.Protocols.Contains(protocol)) Target.Protocols.Add(protocol);
         else if (!enabled && Target.Protocols.Count > 1) Target.Protocols.Remove(protocol);
+        _ = Notify();
+    }
+
+    private void DropProtocol(WarpScanProtocol protocol)
+    {
+        if (_draggedProtocol is not { } dragged || dragged == protocol) return;
+        var protocols = Target.Protocols;
+        var from = protocols.IndexOf(dragged);
+        var to = protocols.IndexOf(protocol);
+        if (from < 0 || to < 0) return;
+        protocols.RemoveAt(from);
+        protocols.Insert(to, dragged);
+        _draggedProtocol = null;
         _ = Notify();
     }
 

@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using FluentValidation;
@@ -27,6 +28,7 @@ public sealed class NodeWarpPoolService(
     private static readonly TimeSpan ScanInterval = TimeSpan.FromHours(6);
     private static readonly TimeSpan PoolSwapCooldown = TimeSpan.FromMinutes(30);
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ConcurrentDictionary<Guid, byte> _manualScans = new();
     private bool _activated;
     private HashSet<Guid> _exitIds = [];
     private NodeWarpSettings? _nodeSettings;
@@ -76,9 +78,9 @@ public sealed class NodeWarpPoolService(
             node.Warp = settings;
             await session.SaveChangesAsync(ct);
             if (nodeId == localConfiguration.Value.NodeId) {
-                await RefreshInputsAsync(ct);
+                await RefreshInputsAsync(ct, true);
                 if (_nodeSettings?.Disabled == true) await DisablePoolAsync(ct);
-                else if (_activated) await ScanAsync(true, true, ct);
+                else await ScanAsync(true, true, ct);
             }
             else await meshClient.RescanAsync(nodeId, ct);
         }
@@ -91,14 +93,25 @@ public sealed class NodeWarpPoolService(
             return;
         }
 
-        await _gate.WaitAsync(ct);
+        if (!_manualScans.TryAdd(nodeId, 0)) return;
+        _ = RunManualRescanAsync(nodeId);
+    }
+
+    private async Task RunManualRescanAsync(Guid nodeId) {
         try {
-            await HydrateAsync(ct);
-            await RefreshInputsAsync(ct);
-            if (_nodeSettings?.Disabled == true) await DisablePoolAsync(ct);
-            else await ScanAsync(true, true, ct);
+            await _gate.WaitAsync();
+            try {
+                await HydrateAsync(CancellationToken.None);
+                await RefreshInputsAsync(CancellationToken.None, true);
+                if (_nodeSettings?.Disabled == true) await DisablePoolAsync(CancellationToken.None);
+                else await ScanAsync(true, true, CancellationToken.None);
+            }
+            finally { _gate.Release(); }
         }
-        finally { _gate.Release(); }
+        catch (Exception exception) {
+            logger.LogWarning(exception, "LocalWarp manual rescan failed on node {NodeId}", nodeId);
+        }
+        finally { _manualScans.TryRemove(nodeId, out _); }
     }
 
     public async Task<WarpAccountSummaryResponse> ImportAccountAsync(Guid nodeId, string name, string json,
@@ -138,6 +151,7 @@ public sealed class NodeWarpPoolService(
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+        globalConfiguration.ConfigurationChanged += OnConfigurationChanged;
         try {
             await HydrateAsync(stoppingToken);
             await RunActivationCycleAsync(stoppingToken);
@@ -145,12 +159,24 @@ public sealed class NodeWarpPoolService(
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
         catch (Exception exception) { logger.LogWarning(exception, "LocalWarp initial activation failed"); }
 
-        using var timer = new PeriodicTimer(ScanInterval);
-        while (await timer.WaitForNextTickAsync(stoppingToken)) {
-            try { await RunActivationCycleAsync(stoppingToken); }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (Exception exception) { logger.LogWarning(exception, "LocalWarp pool maintenance failed"); }
+        try {
+            using var timer = new PeriodicTimer(ScanInterval);
+            while (await timer.WaitForNextTickAsync(stoppingToken)) {
+                try { await RunActivationCycleAsync(stoppingToken); }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+                catch (Exception exception) { logger.LogWarning(exception, "LocalWarp pool maintenance failed"); }
+            }
         }
+        finally { globalConfiguration.ConfigurationChanged -= OnConfigurationChanged; }
+    }
+
+    private void OnConfigurationChanged(object? sender, EntityGlobalConfiguration configuration) {
+        _ = RunConfigurationChangeCycleAsync();
+    }
+
+    private async Task RunConfigurationChangeCycleAsync() {
+        try { await RunActivationCycleAsync(CancellationToken.None); }
+        catch (Exception exception) { logger.LogWarning(exception, "LocalWarp configuration refresh failed"); }
     }
 
     private async Task HydrateAsync(CancellationToken ct) {
@@ -161,19 +187,21 @@ public sealed class NodeWarpPoolService(
         _state = Clone(runtime?.Warp) ?? new NodeWarpState();
     }
 
-    private async Task RefreshInputsAsync(CancellationToken ct) {
+    private async Task RefreshInputsAsync(CancellationToken ct, bool forceScan = false) {
         var router = (await globalConfiguration.GetAsync(ct)).Router;
         var nodeId = localConfiguration.Value.NodeId;
         var node = (await GetNodesAsync(ct)).FirstOrDefault(item => item.NodeId == nodeId);
         _nodeSettings = node?.Warp;
         var targetAndIds = GetUsedTargets(router, nodeId).FirstOrDefault();
-        _target = targetAndIds.Target;
+        _target = targetAndIds.Target ??
+                  router.Exits.Select(exit => exit.Target).OfType<LocalWarpExitTarget>().FirstOrDefault();
         _exitIds = targetAndIds.ExitIds ?? [];
         _registrationNodeId = _target?.RegistrationNodeId;
         var signature = JsonSerializer.Serialize(new { Target = _target, Settings = _nodeSettings });
         _policyChanged = _policySignature is not null && _policySignature != signature;
         _policySignature = signature;
-        _activated = router.Enabled && _target is not null && _nodeSettings?.Disabled != true;
+        _activated = ShouldActivate(router.Enabled, _target, _nodeSettings?.Disabled == true, forceScan,
+            targetAndIds.Target is not null);
     }
 
     private async Task RunActivationCycleAsync(CancellationToken ct) {
@@ -509,6 +537,11 @@ public sealed class NodeWarpPoolService(
             MasquePrivateKey = account.MasquePrivateKey, MasquePeerPublicKey = account.MasquePeerPublicKey,
             MasqueIpv4 = account.MasqueIpv4, MasqueIpv6 = account.MasqueIpv6
         };
+    }
+
+    internal static bool ShouldActivate(bool routerEnabled, LocalWarpExitTarget? target, bool disabled, bool forceScan,
+        bool targetIsRouted) {
+        return routerEnabled && target is not null && !disabled && (forceScan || targetIsRouted);
     }
 
     internal static IReadOnlySet<Guid> GetUsedLocalWarpExitIds(RouterConfiguration router, Guid localNodeId) {
