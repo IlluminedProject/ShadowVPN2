@@ -78,7 +78,8 @@
                             <RouterRulesTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
                             break;
                         case RouterTab.Exits:
-                            <RouterExitsTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
+                            <RouterExitsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
+                                            SavedExitIds="_savedExitIds" Changed="MarkDirty"/>
                             break;
                         case RouterTab.Groups:
                             <RouterGroupsTab Model="_request.Router" Nodes="_nodes" InvalidGroups="_invalidGroups" Changed="MarkDirty"/>
@@ -115,6 +116,7 @@
     private RouterSettingsRequest _request = new() { Router = new RouterSettingsDto() };
     private EditContext? _editContext;
     private IReadOnlyList<NodeResponse> _nodes = [];
+    private IReadOnlySet<Guid> _savedExitIds = new HashSet<Guid>();
     private bool _loading = true;
     private bool _loaded;
     private bool _saving;
@@ -137,6 +139,7 @@
             var settings = await settingsTask;
             _request = new RouterSettingsRequest { Router = settings };
             _nodes = await nodesTask;
+            _savedExitIds = settings.Exits.Select(exit => exit.Id).ToHashSet();
             _editContext = new EditContext(_request);
             _editContext.OnFieldChanged += OnFieldChanged;
             _editorState.MarkClean(_request.Router);
@@ -171,6 +174,7 @@
         {
             await RouterApi.SaveSettingsAsync(_request);
             _editorState.MarkClean(_request.Router);
+            _savedExitIds = _request.Router.Exits.Select(exit => exit.Id).ToHashSet();
             _message = "Router settings saved.";
         }
         catch (ApplicationServiceException ex)
@@ -245,6 +249,7 @@
         if (_editContext is not null)
             _editContext.OnFieldChanged -= OnFieldChanged;
         _request = new RouterSettingsRequest { Router = _editorState.Reset() };
+        _savedExitIds = _request.Router.Exits.Select(exit => exit.Id).ToHashSet();
         _editContext = new EditContext(_request);
         _editContext.OnFieldChanged += OnFieldChanged;
         _error = null;

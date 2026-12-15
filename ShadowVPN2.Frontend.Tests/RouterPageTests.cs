@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Components;
+using ShadowVPN2.Contracts.Geo;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Frontend.Components.Router;
 using ShadowVPN2.Frontend.Pages;
@@ -109,6 +110,47 @@ public sealed class RouterPageTests {
         Assert.Equal(["DE", "FI"], restored.EgressFilter.Codes);
         Assert.Equal(WarpPoolSelectionMode.Hybrid, restored.SelectionMode);
         Assert.Equal(WarpLoadBalanceMode.RoundRobin, restored.BalanceMode);
+    }
+
+    [Fact]
+    public void Aggregate_seen_locations_sums_counts_and_preserves_null_minimum_rtt() {
+        var aggregated = LocalWarpExitEditor.AggregateSeenLocations([
+            new NodeWarpLocationCount("FRA", 3, 19),
+            new NodeWarpLocationCount("fra", 4, 12),
+            new NodeWarpLocationCount("HEL", 2, null),
+            new NodeWarpLocationCount("hel", 1, null)
+        ]);
+
+        var frankfurt = Assert.Single(aggregated, item => item.Code == "FRA");
+        Assert.Equal(7, frankfurt.Count);
+        Assert.Equal(12, frankfurt.MinRttMilliseconds);
+        var helsinki = Assert.Single(aggregated, item => item.Code == "HEL");
+        Assert.Equal(3, helsinki.Count);
+        Assert.Null(helsinki.MinRttMilliseconds);
+    }
+
+    [Fact]
+    public void Warp_location_filter_clears_codes_when_switched_to_any() {
+        var filter = new WarpLocationFilter { Mode = WarpLocationFilterMode.Exclude, Codes = ["FRA", "DME"] };
+        WarpLocationFilterEditor.SetMode(filter, WarpLocationFilterMode.Any);
+        Assert.Empty(filter.Codes);
+    }
+
+    [Fact]
+    public void Warp_location_autocomplete_ranks_seen_locations_before_catalog_matches() {
+        var catalog = CloudflareColocationCatalog.Search("Frankfurt").First();
+        var ordered = WarpLocationFilterEditor.RankSuggestions(["FRA"], [catalog.Code]);
+        Assert.Equal("FRA", ordered[0]);
+    }
+
+    [Theory]
+    [InlineData("zz", true)]
+    [InlineData("ABCDE", true)]
+    [InlineData("A", false)]
+    [InlineData("A1", false)]
+    [InlineData("ABCDEF", false)]
+    public void Warp_location_filter_accepts_only_two_to_five_ascii_letters(string code, bool valid) {
+        Assert.Equal(valid, WarpLocationFilterEditor.IsValidCode(code));
     }
 
     [Theory]

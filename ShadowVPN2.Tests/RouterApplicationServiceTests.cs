@@ -1,10 +1,12 @@
 using System.Net;
 using System.Security.Claims;
+using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Http;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Exceptions;
 using ShadowVPN2.Frontend;
 using ShadowVPN2.Infrastructure.Authentication;
 using Xunit;
@@ -46,11 +48,75 @@ public sealed class RouterApplicationServiceTests {
         Assert.Equal(AppPermissions.Settings.Manage, authorization.Policy);
     }
 
+    [Fact]
+    public async Task Reading_warp_nodes_requires_settings_view() {
+        var authorization = new RecordingAuthorizationService();
+        var service = CreateService(authorization);
+
+        var exception = await Assert.ThrowsAsync<ApplicationServiceException>(() => service.GetWarpNodesAsync());
+
+        Assert.Equal(HttpStatusCode.Forbidden, exception.StatusCode);
+        Assert.Equal(AppPermissions.Settings.View, authorization.Policy);
+    }
+
+    [Fact]
+    public async Task Updating_warp_node_settings_requires_settings_manage() {
+        var authorization = new RecordingAuthorizationService();
+        var service = CreateService(authorization);
+
+        var exception = await Assert.ThrowsAsync<ApplicationServiceException>(() =>
+            service.UpdateNodeWarpSettingsAsync(Guid.NewGuid(), new NodeWarpSettings()));
+
+        Assert.Equal(HttpStatusCode.Forbidden, exception.StatusCode);
+        Assert.Equal(AppPermissions.Settings.Manage, authorization.Policy);
+    }
+
+    [Fact]
+    public async Task Rescanning_warp_node_requires_settings_manage() {
+        var authorization = new RecordingAuthorizationService();
+        var service = CreateService(authorization);
+
+        var exception = await Assert.ThrowsAsync<ApplicationServiceException>(() =>
+            service.RescanNodeWarpAsync(Guid.NewGuid()));
+
+        Assert.Equal(HttpStatusCode.Forbidden, exception.StatusCode);
+        Assert.Equal(AppPermissions.Settings.Manage, authorization.Policy);
+    }
+
+    [Fact]
+    public async Task Importing_warp_account_requires_settings_manage() {
+        var authorization = new RecordingAuthorizationService();
+        var service = CreateService(authorization);
+
+        var exception = await Assert.ThrowsAsync<ApplicationServiceException>(() =>
+            service.ImportNodeWarpAccountAsync(Guid.NewGuid(), new WarpAccountImportRequest("test", "{}")));
+
+        Assert.Equal(HttpStatusCode.Forbidden, exception.StatusCode);
+        Assert.Equal(AppPermissions.Settings.Manage, authorization.Policy);
+    }
+
+    [Fact]
+    public void Validation_exception_maps_to_bad_request() {
+        var exception = RouterApplicationService.TranslateValidationException(new ValidationException("invalid"));
+        Assert.Equal(HttpStatusCode.BadRequest, exception.StatusCode);
+        Assert.Equal("The WARP node settings are invalid.", exception.Message);
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status404NotFound, "client-visible details")]
+    [InlineData(StatusCodes.Status500InternalServerError, "An internal server error occurred.")]
+    public void App_exception_preserves_status_and_sanitizes_server_message(int status, string expectedMessage) {
+        var exception = RouterApplicationService.TranslateWarpException(new AppException(status,
+            status == StatusCodes.Status404NotFound ? "client-visible details" : "secret internal details"));
+        Assert.Equal((HttpStatusCode)status, exception.StatusCode);
+        Assert.Equal(expectedMessage, exception.Message);
+    }
+
     private static RouterApplicationService CreateService(RecordingAuthorizationService authorization) {
         var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "test")], "test"));
         var provider = new TestAuthenticationStateProvider(user);
         var context = new FrontendUserContext(provider, new HttpContextAccessor(), null!, authorization);
-        return new RouterApplicationService(null!, null!, null!, null!, context);
+        return new RouterApplicationService(null!, null!, null!, null!, null!, context);
     }
 
     private sealed class TestAuthenticationStateProvider(ClaimsPrincipal principal) : AuthenticationStateProvider {

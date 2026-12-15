@@ -1,0 +1,180 @@
+@using System.Text.RegularExpressions
+@using ShadowVPN2.Contracts.Geo
+<div class="mb-3">
+    <label class="form-label">@Label</label>
+    <select class="form-select mb-2" value="@Filter.Mode" @onchange="ChangeMode">
+        <option value="Any">Any</option>
+        <option value="AllowOnly">Allow only</option>
+        <option value="Exclude">Exclude</option>
+    </select>
+    @if (Filter.Mode == WarpLocationFilterMode.Any)
+    {
+        <div class="d-flex flex-wrap gap-2">@foreach (var location in SeenLocations)
+            {
+                <span class="badge text-bg-secondary" title="@Title(location.Code)">@FormatSeen(location)</span>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="d-flex flex-wrap gap-2 mb-2">
+            @foreach (var location in SeenLocations)
+            {
+                <button type="button"
+                        class="btn btn-sm @(Filter.Codes.Contains(location.Code, StringComparer.OrdinalIgnoreCase) ? Filter.Mode == WarpLocationFilterMode.Exclude ? "btn-warning" : "btn-primary" : Filter.Mode == WarpLocationFilterMode.Exclude ? "btn-outline-warning" : "btn-outline-primary")"
+                        title="@Title(location.Code)"
+                        @onclick="() => Toggle(location.Code)">@FormatSeen(location)</button>
+            }
+            @foreach (var selectedCode in Filter.Codes.Where(selectedCode => !SeenLocations.Any(item => item.Code.Equals(selectedCode, StringComparison.OrdinalIgnoreCase))))
+            {
+                <span class="badge text-bg-secondary"
+                      title="@Title(selectedCode)">@Flag(selectedCode) @selectedCode <button type="button"
+                                                                                             class="btn-close btn-close-white ms-1"
+                                                                                             aria-label="Remove @selectedCode"
+                                                                                             @onclick="() => Remove(selectedCode)"></button></span>
+            }
+        </div>
+        <div class="position-relative">
+            <div class="input-group">
+                <input class="form-control" aria-label="Add @Label" @bind="_query" @bind:event="oninput"
+                       @onfocus="() => _showSuggestions = true" @onkeydown="OnKeyDown"/>
+                <button class="btn btn-outline-secondary" type="button" disabled="@(!ValidCode(_query))"
+                        @onclick="AddTyped">Add
+                </button>
+            </div>
+            @if (_showSuggestions && Suggestions.Count > 0)
+            {
+                <div class="list-group position-absolute w-100 shadow" style="z-index: 2">
+                    @foreach (var suggestion in Suggestions)
+                    {
+                        <button type="button" class="list-group-item list-group-item-action"
+                                @onclick="() => AddCode(suggestion.Code)">@suggestion.Label</button>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter][EditorRequired] public WarpLocationFilter Filter { get; set; } = new();
+    [Parameter][EditorRequired] public string Kind { get; set; } = "IngressColocation";
+    [Parameter] public string Label { get; set; } = "Locations";
+    [Parameter] public IReadOnlyList<NodeWarpLocationCount> SeenLocations { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private string _query = string.Empty;
+    private bool _showSuggestions;
+    private bool IsIngress => Kind == "IngressColocation";
+
+    private List<(string Code, string Label)> Suggestions
+    {
+        get
+        {
+            var query = _query.Trim();
+            var seen = SeenLocations.Where(x => x.Code.Contains(query, StringComparison.OrdinalIgnoreCase) && !Filter.Codes.Contains(x.Code, StringComparer.OrdinalIgnoreCase))
+                .Select(x => (x.Code, Label: $"{FormatSeen(x)} · seen"));
+            var catalog = IsIngress
+                ? CloudflareColocationCatalog.Search(query).Select(FormatColocation)
+                : GeoCountryCatalog.Search(query).Select(x => (x.Code, Label: $"{x.FlagEmoji} {x.Code} — {x.Name}"));
+            var catalogSuggestions = catalog.Where(x => !Filter.Codes.Contains(x.Code, StringComparer.OrdinalIgnoreCase)).ToArray();
+            var seenSuggestions = seen.ToArray();
+            var rankedCodes = RankSuggestions(seenSuggestions.Select(x => x.Code), catalogSuggestions.Select(x => x.Code));
+            var labels = seenSuggestions.Concat(catalogSuggestions).DistinctBy(x => x.Code, StringComparer.OrdinalIgnoreCase).ToDictionary(x => x.Code, x => x.Label, StringComparer.OrdinalIgnoreCase);
+            return rankedCodes.Select(code => (Code: code, Label: labels[code])).ToList();
+        }
+    }
+
+    public static bool IsValidCode(string? code)
+    {
+        return code is not null && Regex.IsMatch(code.Trim(), "^[A-Za-z]{2,5}$");
+    }
+
+    public static IReadOnlyList<string> RankSuggestions(IEnumerable<string> seenCodes, IEnumerable<string> catalogCodes, int limit = 8)
+    {
+        return seenCodes.Concat(catalogCodes).Distinct(StringComparer.OrdinalIgnoreCase).Take(limit).ToArray();
+    }
+
+    public static void SetMode(WarpLocationFilter filter, WarpLocationFilterMode mode)
+    {
+        filter.Mode = mode;
+        if (mode == WarpLocationFilterMode.Any) filter.Codes.Clear();
+    }
+
+    private Task ChangeMode(ChangeEventArgs args)
+    {
+        SetMode(Filter, Enum.Parse<WarpLocationFilterMode>(args.Value?.ToString() ?? "Any"));
+        return Changed.InvokeAsync();
+    }
+
+    private Task Toggle(string code)
+    {
+        return Filter.Codes.Any(x => x.Equals(code, StringComparison.OrdinalIgnoreCase)) ? Remove(code) : AddCode(code);
+    }
+
+    private Task AddTyped()
+    {
+        return AddCode(_query.Trim().ToUpperInvariant());
+    }
+
+    private Task AddCode(string code)
+    {
+        if (!ValidCode(code)) return Task.CompletedTask;
+        code = code.Trim().ToUpperInvariant();
+        if (!Filter.Codes.Contains(code, StringComparer.OrdinalIgnoreCase)) Filter.Codes.Add(code);
+        _query = string.Empty;
+        _showSuggestions = false;
+        return Changed.InvokeAsync();
+    }
+
+    private Task Remove(string code)
+    {
+        Filter.Codes.RemoveAll(x => x.Equals(code, StringComparison.OrdinalIgnoreCase));
+        return Changed.InvokeAsync();
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter")
+        {
+            await AddTyped();
+        }
+        else if (args.Key == "Escape")
+        {
+            _showSuggestions = false;
+        }
+    }
+
+    private static (string Code, string Label) FormatColocation(CloudflareColocation item)
+    {
+        var countryName = GeoCountryCatalog.TryGet(item.CountryCode, out var country) ? country.Name : item.CountryCode;
+        return (item.Code, $"{CloudflareColocationCatalog.GetFlagEmoji(item.Code)} {item.Code} — {item.City}, {countryName}");
+    }
+
+    private static bool ValidCode(string? code)
+    {
+        return IsValidCode(code);
+    }
+
+    private string Flag(string code)
+    {
+        return IsIngress ? CloudflareColocationCatalog.GetFlagEmoji(code) : GeoCountryCatalog.GetFlagEmoji(code);
+    }
+
+    private string Title(string code)
+    {
+        if (IsIngress && CloudflareColocationCatalog.TryGet(code, out var pop))
+        {
+            var countryName = GeoCountryCatalog.TryGet(pop.CountryCode, out var popCountry) ? popCountry.Name : pop.CountryCode;
+            return $"{pop.City}, {countryName}";
+        }
+
+        return !IsIngress && GeoCountryCatalog.TryGet(code, out var country) ? country.Name : code;
+    }
+
+    private string FormatSeen(NodeWarpLocationCount item)
+    {
+        return $"{Flag(item.Code)} {item.Code} · {item.Count} · {(item.MinRttMilliseconds is double rtt ? $"{rtt:0}ms" : "—")}";
+    }
+
+}

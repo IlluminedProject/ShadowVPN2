@@ -1,3 +1,4 @@
+@using ShadowVPN2.Contracts.Geo
 <section aria-label="Router exits">
     <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
         <div>
@@ -59,10 +60,12 @@
                     </InputSelect>
                 </div>
             }
-            else if (_editing.Target is LocalWarpExitTarget)
+            else if (_editing.Target is LocalWarpExitTarget warp)
             {
-                <div class="col-12"><p class="form-text">This exit uses the automatically maintained WARP pool on each
-                        eligible node.</p></div>
+                <div class="col-12">
+                    <LocalWarpExitEditor Target="warp" Nodes="Nodes" RouterApi="RouterApi" ExitId="_editing.Id"
+                                         IsSavedExit="SavedExitIds.Contains(_editing.Id)" Changed="Notify"/>
+                </div>
             }
             else if (_editing.Target is LocalDirectExitTarget direct)
             {
@@ -96,6 +99,8 @@
 @code {
     [Parameter, EditorRequired] public RouterSettingsDto Model { get; set; } = new();
     [Parameter, EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter] public IReadOnlySet<Guid> SavedExitIds { get; set; } = new HashSet<Guid>();
     [Parameter] public EventCallback Changed { get; set; }
 
     private RouterExit? _editing;
@@ -133,10 +138,25 @@
     private string ExitSummary(RouterExit exit) => exit.Target switch
     {
             LocalDirectExitTarget => "Local bind",
-            LocalWarpExitTarget target => $"Automatic pool · {target.PoolSize} active + {target.ReserveSize} reserve",
+            LocalWarpExitTarget target => WarpSummary(target),
             NodeExitTarget node => NodeName(node.NodeId),
             _ => string.Empty
     };
+
+    private static string WarpSummary(LocalWarpExitTarget target)
+    {
+        var protocols = string.Join(", ", target.Protocols.Select(protocol => protocol switch
+        {
+            WarpScanProtocol.WireGuard => "WG",
+            WarpScanProtocol.AmneziaWg => "AWG",
+            WarpScanProtocol.Masque => "H3",
+            _ => "H2"
+        }));
+        var ingress = target.IngressFilter.Mode == WarpLocationFilterMode.Any ? "" : $"In: {string.Join(",", target.IngressFilter.Codes.Select(code => $"{CloudflareColocationCatalog.GetFlagEmoji(code)}{code}"))}";
+        var egress = target.EgressFilter.Mode == WarpLocationFilterMode.Any ? "" : $"Out: {string.Join(",", target.EgressFilter.Codes.Select(code => $"{GeoCountryCatalog.GetFlagEmoji(code)}{code}"))}";
+        var filters = string.Join(" · ", new[] { ingress, egress }.Where(value => !string.IsNullOrEmpty(value)));
+        return $"{protocols} · {target.SelectionMode} · {target.PoolSize}+{target.ReserveSize} · {target.BalanceMode}" + (filters.Length == 0 ? "" : $" · {filters}");
+    }
 
     private string NodeName(Guid id) => Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? "No node selected";
 

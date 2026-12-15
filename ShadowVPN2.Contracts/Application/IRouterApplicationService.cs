@@ -10,4 +10,13 @@ public interface IRouterApplicationService {
     Task<RouterRuleSetRefreshResponse> RefreshRuleSetsAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<NodeResponse>> GetNodesAsync(CancellationToken cancellationToken = default);
     Task<RouterNodeStatus?> GetRuntimeStatusAsync(Guid nodeId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<NodeWarpNodeResponse>> GetWarpNodesAsync(CancellationToken cancellationToken = default);
+
+    Task UpdateNodeWarpSettingsAsync(Guid nodeId, NodeWarpSettings settings,
+        CancellationToken cancellationToken = default);
+
+    Task RescanNodeWarpAsync(Guid nodeId, CancellationToken cancellationToken = default);
+
+    Task<WarpAccountSummaryResponse> ImportNodeWarpAccountAsync(Guid nodeId, WarpAccountImportRequest request,
+        CancellationToken cancellationToken = default);
 }
