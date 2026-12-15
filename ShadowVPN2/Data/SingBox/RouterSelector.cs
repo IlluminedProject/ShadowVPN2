@@ -19,8 +19,10 @@ public sealed class RouterSelector {
     public void ReportFailure() {
         failures++;
         successes = 0;
-        DelayMilliseconds = null;
-        if (failures >= failuresToDown) IsHealthy = false;
+        if (failures >= failuresToDown) {
+            IsHealthy = false;
+            DelayMilliseconds = null;
+        }
     }
 
     public void ReportSuccess(int delayMilliseconds) {

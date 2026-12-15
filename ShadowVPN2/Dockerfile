@@ -32,6 +32,17 @@ RUN --mount=type=cache,id=shadowvpn2-singbox-mod,target=/go/pkg/mod \
     CGO_ENABLED=0 make -f Makefile.lx lx-build LX_OUTPUT=/out/sing-box \
     && cp "$(go list -m -f '{{.Dir}}' github.com/sagernet/cronet-go/lib/linux_amd64)/libcronet.so" /out/libcronet.so
 
+FROM golang:1.26.8-bookworm AS warpscout-build
+ARG WARPSCOUT_REVISION=2ffee8fe30466cd08e3e4a840df8b4252ef9b287
+WORKDIR /src/warpscout
+RUN git init . \
+    && git remote add origin https://github.com/vernette/warpscout.git \
+    && git fetch --depth=1 origin "$WARPSCOUT_REVISION" \
+    && git checkout --detach FETCH_HEAD
+RUN --mount=type=cache,id=shadowvpn2-warpscout-mod,target=/go/pkg/mod \
+    --mount=type=cache,id=shadowvpn2-warpscout-build,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -o /out/warpscout .
+
 FROM mcr.microsoft.com/dotnet/aspnet:10.0.12 AS runtime-dependencies
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -54,6 +65,7 @@ COPY --chmod=755 docker/shadowvpn2-entrypoint.sh /usr/local/bin/shadowvpn2-entry
 COPY --from=binaries /usr/local/bin/sing-box /usr/local/bin/sing-box
 RUN setcap cap_net_admin,cap_net_raw,cap_net_bind_service=+ep /usr/local/bin/sing-box
 COPY --from=singbox-build /out/libcronet.so /usr/local/bin/libcronet.so
+COPY --chmod=755 --from=warpscout-build /out/warpscout /usr/local/bin/warpscout
 
 COPY --chmod=755 tools/free-turn-proxy /usr/local/bin/free-turn-proxy
 
@@ -82,6 +94,7 @@ FROM runtime-base AS runtime
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS development
 USER root
 COPY --from=runtime-base /usr/local/bin/sing-box /usr/local/bin/sing-box
+COPY --from=runtime-base /usr/local/bin/warpscout /usr/local/bin/warpscout
 COPY --from=runtime-base /usr/local/bin/libcronet.so /usr/local/bin/libcronet.so
 COPY --from=runtime-base /usr/local/bin/free-turn-proxy /usr/local/bin/free-turn-proxy
 COPY --from=runtime-base /usr/local/bin/shadowvpn2-entrypoint /usr/local/bin/shadowvpn2-entrypoint

@@ -27,17 +27,24 @@ public sealed class RouterSettingsTests {
 
     [Fact]
     public void Router_exit_targets_round_trip_with_standard_type_discriminator() {
+        var localWarp = new LocalWarpExitTarget {
+            Protocols = [WarpScanProtocol.AmneziaWg, WarpScanProtocol.Masque],
+            SelectionMode = WarpPoolSelectionMode.Hybrid
+        };
         var router = new RouterConfiguration {
             Exits = [
                 new RouterExit { Name = "node", Target = new NodeExitTarget { NodeId = Guid.NewGuid() } },
-                new RouterExit { Name = "direct", Target = new LocalDirectExitTarget { RoutingMark = 17 } }
+                new RouterExit { Name = "direct", Target = new LocalDirectExitTarget { RoutingMark = 17 } },
+                new RouterExit { Name = "local-warp", Target = localWarp }
             ]
         };
         var json = JsonSerializer.Serialize(router);
         var loaded = JsonSerializer.Deserialize<RouterConfiguration>(json)!;
         loaded.Exits[0].Target.Should().BeOfType<NodeExitTarget>();
         loaded.Exits[1].Target.Should().BeOfType<LocalDirectExitTarget>();
-        json.Should().Contain("\"$type\":\"node\"");
+        loaded.Exits[2].Target.Should().BeOfType<LocalWarpExitTarget>().Which.Should().BeEquivalentTo(localWarp);
+        json.Should().Contain("\"$type\":\"node\"").And.Contain("\"$type\":\"local-direct\"")
+            .And.Contain("\"$type\":\"local-warp\"");
     }
 
     [Fact]
@@ -137,6 +144,9 @@ public sealed class RouterSettingsTests {
         await fixture.InitializeAsync();
         using var store = await fixture.CreateStoreAsync();
         var expectedNodeId = Guid.NewGuid();
+        var localWarp = LocalWarpExitTarget.CreateDefault();
+        localWarp.Protocols = [WarpScanProtocol.AmneziaWg, WarpScanProtocol.Masque];
+        localWarp.BalanceMode = WarpLoadBalanceMode.RoundRobin;
         using (var session = store.OpenAsyncSession()) {
             await session.StoreAsync(new EntityGlobalConfiguration {
                 Router = new RouterConfiguration {
@@ -145,7 +155,8 @@ public sealed class RouterSettingsTests {
                         new RouterExit {
                             Name = "direct",
                             Target = new LocalDirectExitTarget { Inet4BindAddress = "192.0.2.10", RoutingMark = 23 }
-                        }
+                        },
+                        new RouterExit { Name = "local-warp", Target = localWarp }
                     ]
                 }
             });
@@ -157,6 +168,10 @@ public sealed class RouterSettingsTests {
             await readSession.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
         loaded!.Router.Exits[0].Target.Should().BeOfType<NodeExitTarget>().Which.NodeId.Should().Be(expectedNodeId);
         loaded.Router.Exits[1].Target.Should().BeOfType<LocalDirectExitTarget>().Which.RoutingMark.Should().Be(23);
+        var loadedWarp = loaded.Router.Exits[2].Target.Should().BeOfType<LocalWarpExitTarget>().Which;
+        loadedWarp.SelectionMode.Should().Be(localWarp.SelectionMode);
+        loadedWarp.BalanceMode.Should().Be(localWarp.BalanceMode);
+        loadedWarp.Protocols.Should().Equal(localWarp.Protocols);
     }
 
     [RavenServerFact]
@@ -207,8 +222,11 @@ public sealed class RouterSettingsTests {
             new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
         var synchronizer = new RouterRuleSetSynchronizer(new EmptyHttpClientFactory(),
             NullLogger<RouterRuleSetSynchronizer>.Instance);
+        var warpAccountService = new WarpAccountService(store);
+
         var service =
             new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer);
+
         await service.UpdateAsync(new RouterSettingsRequest { Router = new RouterSettingsDto { Enabled = true } });
         var saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().NotBeNullOrWhiteSpace();
@@ -222,6 +240,40 @@ public sealed class RouterSettingsTests {
         saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().Be(username);
         saved.RouterSecrets.RelayPassword.Should().Be(password);
+    }
+
+    [RavenServerFact]
+    public async Task Router_service_accepts_declarative_local_warp_exit_without_manual_account_references() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var store = await fixture.CreateStoreAsync(timeout.Token);
+        using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        using var globalConfigurationService =
+            new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
+        var synchronizer = new RouterRuleSetSynchronizer(new EmptyHttpClientFactory(),
+            NullLogger<RouterRuleSetSynchronizer>.Instance);
+        var service =
+            new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer);
+
+        var nodeId = Guid.NewGuid();
+
+        var target = LocalWarpExitTarget.CreateDefault();
+        target.RegistrationNodeId = nodeId;
+        await UpdateAsync(new RouterExit { Name = "Local WARP", Target = target });
+
+        using var readSession = store.OpenAsyncSession();
+        var saved = await readSession.LoadAsync<EntityGlobalConfiguration>(
+            EntityGlobalConfiguration.ConfigurationDocumentId, timeout.Token);
+        Assert.NotNull(saved);
+        Assert.Collection(saved.Router.Exits,
+            exit => Assert.IsType<LocalWarpExitTarget>(exit.Target).RegistrationNodeId.Should().Be(nodeId));
+
+        Task UpdateAsync(params List<RouterExit> exits) {
+            return service.UpdateAsync(new RouterSettingsRequest {
+                Router = new RouterSettingsDto { Enabled = true, Exits = exits }
+            }, timeout.Token);
+        }
     }
 
     [Fact]

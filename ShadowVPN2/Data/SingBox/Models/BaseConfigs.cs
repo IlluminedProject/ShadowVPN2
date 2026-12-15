@@ -18,7 +18,9 @@ public abstract class InboundConfig {
 [JsonDerivedType(typeof(NaiveProxyOutboundConfig), "naive")]
 [JsonDerivedType(typeof(SelectorOutboundConfig), "selector")]
 [JsonDerivedType(typeof(SocksOutboundConfig), "socks")]
+[JsonDerivedType(typeof(MasqueOutboundConfig), "masque")]
 [JsonDerivedType(typeof(BlockOutboundConfig), "block")]
+[JsonDerivedType(typeof(UrlTestOutboundConfig), "urltest")]
 public abstract class OutboundConfig {
     [JsonPropertyName("tag")] public string Tag { get; set; } = null!;
 }

@@ -1,4 +1,5 @@
 ﻿using ShadowVPN2.Contracts.Networking;
+using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Entities.Base;
 
 namespace ShadowVPN2.Entities;
@@ -29,6 +30,11 @@ public class EntityClusterNode : IEntityId {
     ///     subscriptions.
     /// </summary>
     public bool SiteOnly { get; set; }
+
+    /// <summary>
+    ///     Per-node LocalWarp overrides.
+    /// </summary>
+    public NodeWarpSettings? Warp { get; set; }
 
     /// <summary>
     ///     AmneziaWG public key for mesh networking (set when node completes join)

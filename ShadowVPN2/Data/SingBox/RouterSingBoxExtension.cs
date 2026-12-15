@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Routing;
@@ -16,7 +17,9 @@ public sealed class RouterSingBoxExtension(
     SingBoxRuntimeEndpoint runtimeEndpoint,
     RouterRouteCompiler compiler,
     RouterRuntimeService runtimeService,
-    RouterRuleSetSynchronizer ruleSetSynchronizer) : ISingBoxExtension {
+    RouterRuleSetSynchronizer ruleSetSynchronizer,
+    WarpAccountService warpAccountService,
+    NodeWarpPoolService warpPoolService) : ISingBoxExtension {
     public const string RuleSetDirectory = "/data/router/rulesets";
     private RouterCompilation? appliedCompilation;
     private RouterConfiguration? appliedRouter;
@@ -46,7 +49,10 @@ public sealed class RouterSingBoxExtension(
                 cancellationToken: cancellationToken);
         }
 
-        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes,
+        var localWarpState = warpPoolService.State;
+        var warpAccountIds = localWarpState?.AccountIds ?? [];
+        var warpAccounts = await warpAccountService.LoadAsync(warpAccountIds, cancellationToken);
+        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes, warpAccounts, localWarpState,
             global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword, runtimeEndpoint.ProbePort,
             runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);
 
@@ -61,6 +67,7 @@ public sealed class RouterSingBoxExtension(
         }
 
         context.Config.Inbounds.AddRange(compilation.Inbounds);
+        context.Config.Endpoints.AddRange(compilation.Endpoints);
         context.Config.Outbounds.AddRange(compilation.Outbounds);
         context.Config.Route ??= new SingBoxRouteConfig();
         context.Config.Route.Rules.Clear();
@@ -93,6 +100,8 @@ public sealed class RouterSingBoxExtension(
         return !JsonEqual(appliedCompilation.Selectors, compilation.Selectors) ||
                !JsonEqual(appliedCompilation.SelectorDefinitions, compilation.SelectorDefinitions) ||
                !JsonEqual(appliedCompilation.Rules, compilation.Rules) ||
+               !JsonEqual(appliedCompilation.Outbounds, compilation.Outbounds) ||
+               !JsonEqual(appliedCompilation.Endpoints, compilation.Endpoints) ||
                appliedCompilation.Final != compilation.Final || !JsonEqual(appliedRouter, pendingRouter) ||
                lastConfigJson != appliedTopologyJson;
     }
@@ -106,18 +115,23 @@ public sealed class RouterSingBoxExtension(
             return;
         }
 
-        var payloads = await ReadRuleSetPayloadsAsync(compilation, ct);
-        foreach (var ruleSet in compilation.RuleSets)
+        await HydrateRuntimeAsync(runtimeClient, compilation, pendingRouter, lastConfigJson ?? string.Empty, ct);
+    }
+
+    internal async Task HydrateRuntimeAsync(SingBoxRuntimeClient runtimeClient, RouterCompilation compiled,
+        RouterConfiguration router, string topologyJson, CancellationToken ct) {
+        var payloads = await ReadRuleSetPayloadsAsync(compiled, ct);
+        foreach (var ruleSet in compiled.RuleSets)
             await runtimeClient.PutRuleSetAsync(ruleSet.Tag, ruleSet.Format, payloads[ruleSet.Tag], ct);
-        if (compilation.Selectors.Count > 0)
-            await runtimeClient.PutSelectorsAsync(compilation.Selectors, ct);
-        await runtimeClient.PutRouteAsync(compilation.Rules, compilation.Final ?? RouterRouteCompiler.BlockTag, ct);
+        if (compiled.Selectors.Count > 0)
+            await runtimeClient.PutSelectorsAsync(compiled.Selectors, ct);
+        await runtimeClient.PutRouteAsync(compiled.Rules, compiled.Final ?? RouterRouteCompiler.BlockTag, ct);
+        await runtimeService.RestoreSelectionsAsync(compiled, router, topologyJson, ct);
         appliedRuleSetPayloads = payloads;
-        appliedRuleSetFormats = compilation.RuleSets.ToDictionary(set => set.Tag, set => set.Format);
-        appliedCompilation = compilation;
-        appliedRouter = pendingRouter;
-        appliedTopologyJson = lastConfigJson;
-        runtimeService.SetConfiguration(compilation, pendingRouter, lastConfigJson ?? string.Empty);
+        appliedRuleSetFormats = compiled.RuleSets.ToDictionary(set => set.Tag, set => set.Format);
+        appliedCompilation = compiled;
+        appliedRouter = router;
+        appliedTopologyJson = topologyJson;
     }
 
     public async Task ApplyRuntimeDiffAsync(SingBoxRuntimeClient runtimeClient, CancellationToken ct) {

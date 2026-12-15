@@ -1,0 +1,210 @@
+@using System.Text.Json
+<AppDialog Title="Node WARP override" OnClose="OnClose" Busy="_busy" LightDismiss="false">
+    <div class="app-dialog__body">
+        @if (_error is not null)
+        {
+            <p class="alert alert-danger" role="alert">@_error</p>
+        }
+        <label class="form-check form-switch mb-3"><input class="form-check-input" type="checkbox"
+                                                          @bind="_settings.Disabled"/><span class="form-check-label">Disable WARP on this node</span></label>
+        <fieldset disabled="@_settings.Disabled" class="border rounded p-3 mb-3">
+            <legend class="h6">Protocols</legend>
+            <label class="form-check"><input class="form-check-input" type="checkbox"
+                                             checked="@(_settings.Protocols is not null)"
+                                             @onchange="args => ToggleProtocols(args.Value is true)"/><span
+                    class="form-check-label">Override global</span></label>
+            @if (_settings.Protocols is not null)
+            {
+                @foreach (var protocol in Enum.GetValues<WarpScanProtocol>())
+                {
+                    <label class="form-check"><input class="form-check-input" type="checkbox"
+                                                     checked="@_settings.Protocols.Contains(protocol)"
+                                                     @onchange="args => SetProtocol(protocol, args.Value is true)"/><span
+                            class="form-check-label">@protocol</span></label>
+                }
+            }
+            else
+            {
+                <p class="text-body-secondary mb-0">Inherited: @string.Join(", ", Global.Protocols)</p>
+            }
+        </fieldset>
+        <fieldset disabled="@_settings.Disabled" class="border rounded p-3 mb-3">
+            <legend class="h6">Selection mode</legend>
+            <label class="form-check"><input class="form-check-input" type="checkbox" @bind="_selectionOverride"
+                                             @bind:after="ApplySelectionOverride"/><span class="form-check-label">Override global</span></label>
+            @if (_selectionOverride)
+            {
+                <select class="form-select" @bind="_settings.SelectionMode">
+                    <option value="Priority">Priority</option>
+                    <option value="Hybrid">Hybrid</option>
+                </select>
+            }
+            else
+            {
+                <p class="text-body-secondary mb-0">Inherited: @Global.SelectionMode</p>
+            }
+        </fieldset>
+        <fieldset disabled="@_settings.Disabled" class="border rounded p-3 mb-3">
+            <legend class="h6">Pool and reserve</legend>
+            <label class="form-check"><input class="form-check-input" type="checkbox" @bind="_poolOverride"
+                                             @bind:after="ApplyPoolOverride"/><span class="form-check-label">Override global</span></label>
+            @if (_poolOverride)
+            {
+                <div class="row g-2">
+                    <div class="col"><label class="form-label">Pool size</label>
+                        <InputNumber class="form-control" min="1" max="16" @bind-Value="_settings.PoolSize"/>
+                    </div>
+                    <div class="col"><label class="form-label">Reserve size</label>
+                        <InputNumber class="form-control" min="0" max="8" @bind-Value="_settings.ReserveSize"/>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <p class="text-body-secondary mb-0">Inherited: @Global.PoolSize + @Global.ReserveSize</p>
+            }
+        </fieldset>
+        <fieldset disabled="@_settings.Disabled" class="border rounded p-3 mb-3">
+            <legend class="h6">Ingress filter</legend>
+            <label class="form-check"><input class="form-check-input" type="checkbox" @bind="_ingressOverride"
+                                             @bind:after="ApplyIngressOverride"/><span class="form-check-label">Override global</span></label>
+            @if (_ingressOverride)
+            {
+                <WarpLocationFilterEditor Filter="_settings.IngressFilter!" Kind="IngressColocation"
+                                          SeenLocations="Node.State?.SeenIngressColocations ?? []"/>
+            }
+            else
+            {
+                <p class="text-body-secondary mb-0">Inherited: @FilterSummary(Global.IngressFilter)</p>
+            }
+        </fieldset>
+        <fieldset disabled="@_settings.Disabled" class="border rounded p-3 mb-3">
+            <legend class="h6">Egress filter</legend>
+            <label class="form-check"><input class="form-check-input" type="checkbox" @bind="_egressOverride"
+                                             @bind:after="ApplyEgressOverride"/><span class="form-check-label">Override global</span></label>
+            @if (_egressOverride)
+            {
+                <WarpLocationFilterEditor Filter="_settings.EgressFilter!" Kind="EgressCountry"
+                                          SeenLocations="Node.State?.SeenEgressCountries ?? []"/>
+            }
+            else
+            {
+                <p class="text-body-secondary mb-0">Inherited: @FilterSummary(Global.EgressFilter)</p>
+            }
+        </fieldset>
+        @if (!_settings.Disabled)
+        {
+            <div class="mb-3"><label class="form-label" for="warp-bind-interface">Bind interface (optional)</label>
+                <InputText id="warp-bind-interface" class="form-control" @bind-Value="_settings.BindInterface"/>
+            </div>
+        }
+        @if (EffectivePool + EffectiveReserve > 16)
+        {
+            <p class="text-danger" role="alert">Effective pool and reserve size must total at most 16.</p>
+        }
+    </div>
+    <div class="app-dialog__footer">
+        <button class="btn btn-outline-danger me-auto" type="button" @onclick="Reset">Reset to global defaults</button>
+        <button class="btn btn-outline-secondary" type="button" @onclick="OnClose">Cancel</button>
+        <button class="btn btn-primary" type="button" disabled="@(_busy || EffectivePool + EffectiveReserve > 16)"
+                @onclick="Save">@(_busy ? "Saving…" : "Save override")</button>
+    </div>
+</AppDialog>
+
+@code {
+    [Parameter][EditorRequired] public NodeWarpNodeResponse Node { get; set; } = default!;
+    [Parameter][EditorRequired] public LocalWarpExitTarget Global { get; set; } = default!;
+    [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnSaved { get; set; }
+    private NodeWarpSettings _settings = new();
+    private bool _selectionOverride, _poolOverride, _ingressOverride, _egressOverride, _busy;
+    private string? _error;
+    private int EffectivePool => _poolOverride ? _settings.PoolSize ?? Global.PoolSize : Global.PoolSize;
+    private int EffectiveReserve => _poolOverride ? _settings.ReserveSize ?? Global.ReserveSize : Global.ReserveSize;
+
+    protected override void OnInitialized()
+    {
+        _settings = Node.Settings is null ? new NodeWarpSettings() : JsonSerializer.Deserialize<NodeWarpSettings>(JsonSerializer.Serialize(Node.Settings))!;
+        _selectionOverride = _settings.SelectionMode.HasValue;
+        _poolOverride = _settings.PoolSize.HasValue || _settings.ReserveSize.HasValue;
+        _ingressOverride = _settings.IngressFilter is not null;
+        _egressOverride = _settings.EgressFilter is not null;
+    }
+
+    private void ToggleProtocols(bool enabled)
+    {
+        _settings.Protocols = enabled ? [.. Node.Settings?.Protocols is { Count: > 0 } existing ? existing : Global.Protocols] : null;
+    }
+
+    private void SetProtocol(WarpScanProtocol protocol, bool enabled)
+    {
+        if (enabled && !_settings.Protocols!.Contains(protocol)) _settings.Protocols.Add(protocol);
+        else if (!enabled && _settings.Protocols!.Count > 1) _settings.Protocols.Remove(protocol);
+    }
+
+    private void ApplySelectionOverride()
+    {
+        _settings.SelectionMode = _selectionOverride ? Node.Settings?.SelectionMode ?? Global.SelectionMode : null;
+    }
+
+    private void ApplyPoolOverride()
+    {
+        _settings.PoolSize = _poolOverride ? Node.Settings?.PoolSize ?? Global.PoolSize : null;
+        _settings.ReserveSize = _poolOverride ? Node.Settings?.ReserveSize ?? Global.ReserveSize : null;
+    }
+
+    private void ApplyIngressOverride()
+    {
+        _settings.IngressFilter = _ingressOverride ? CloneFilter(Node.Settings?.IngressFilter ?? Global.IngressFilter) : null;
+    }
+
+    private void ApplyEgressOverride()
+    {
+        _settings.EgressFilter = _egressOverride ? CloneFilter(Node.Settings?.EgressFilter ?? Global.EgressFilter) : null;
+    }
+
+    private void Reset()
+    {
+        _settings = new NodeWarpSettings();
+        _selectionOverride = _poolOverride = _ingressOverride = _egressOverride = false;
+    }
+
+    private async Task Save()
+    {
+        if (EffectivePool + EffectiveReserve > 16)
+        {
+            _error = "Effective pool and reserve size must total at most 16.";
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            await RouterApi.UpdateNodeWarpSettingsAsync(Node.NodeId, _settings);
+            await OnSaved.InvokeAsync();
+            await OnClose.InvokeAsync();
+        }
+        catch (ApplicationServiceException)
+        {
+            _error = "Could not save node WARP settings.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static WarpLocationFilter CloneFilter(WarpLocationFilter filter)
+    {
+        return new WarpLocationFilter { Mode = filter.Mode, Codes = [.. filter.Codes] };
+    }
+
+    private static string FilterSummary(WarpLocationFilter filter)
+    {
+        return filter.Mode == WarpLocationFilterMode.Any ? "Any" : $"{filter.Mode}: {string.Join(", ", filter.Codes)}";
+    }
+
+}

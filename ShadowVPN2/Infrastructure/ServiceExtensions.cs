@@ -1,4 +1,5 @@
 ﻿using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -160,11 +161,31 @@ public static class ServiceExtensions {
     public static void SetupKestrelHttps(this WebApplicationBuilder builder) {
         builder.WebHost.ConfigureKestrel(options => {
             var services = options.ApplicationServices;
+            var localConfiguration = services.GetRequiredService<IOptions<LocalConfiguration>>().Value;
+            var localNodeCertificate = File.Exists(LocalConfiguration.CertificatePfxPath.Value)
+                ? X509CertificateLoader.LoadPkcs12FromFile(LocalConfiguration.CertificatePfxPath.Value, null)
+                : null;
             options.ConfigureEndpointDefaults(listenOptions => {
                 listenOptions.Use(next =>
                     new HttpsRedirectConnectionMiddleware(next).OnConnectionAsync);
                 listenOptions.UseHttps(httpsOptions => {
+                    httpsOptions.OnAuthenticate = (connection, sslOptions) => {
+                        var meshAddress = IPAddress.Parse($"100.64.0.{localConfiguration.NodeNumber + 10}");
+                        var localEndpoint = connection.LocalEndPoint as IPEndPoint;
+                        if (localEndpoint is not null &&
+                            localEndpoint.Address.MapToIPv4().Equals(meshAddress)) {
+                            sslOptions.ClientCertificateRequired = true;
+                            sslOptions.RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                                certificate is not null;
+                        }
+                    };
                     httpsOptions.ServerCertificateSelector = (connection, serverName) => {
+                        var localEndpoint = connection?.LocalEndPoint as IPEndPoint;
+                        var meshAddress = IPAddress.Parse($"100.64.0.{localConfiguration.NodeNumber + 10}");
+                        if (localEndpoint is not null && localEndpoint.Address.MapToIPv4().Equals(meshAddress) &&
+                            localNodeCertificate is not null)
+                            return localNodeCertificate;
+
                         var managedCertificates = services.GetRequiredService<ManagedCertificateService>();
                         var localCertificate = managedCertificates.GetCertificate(HostName.ParseOptional(serverName)) ??
                                                managedCertificates.GetDefaultCertificate(

@@ -18,11 +18,13 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleForEach(x => x.Router.Exits).NotNull().WithMessage("Exit entries cannot be null").ChildRules(exit => {
                 exit.RuleFor(x => x.Id).NotEmpty();
                 exit.RuleFor(x => x.Name).NotEmpty();
-                exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required");
+                exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required")
+                    .SetInheritanceValidator(validators => validators.Add(CreateLocalWarpValidator()));
                 exit.When(x => x.Target is not null, () => exit.RuleFor(x => x.Target).Must(target => target switch {
                     NodeExitTarget node => node.NodeId != Guid.Empty,
                     LocalDirectExitTarget direct => IsAddress(direct.Inet4BindAddress, AddressFamily.InterNetwork) &&
                                                     IsAddress(direct.Inet6BindAddress, AddressFamily.InterNetworkV6),
+                    LocalWarpExitTarget => true,
                     _ => false
                 }).WithMessage("Exit target must contain a valid node ID or valid IPv4/IPv6 bind addresses"));
             });
@@ -141,6 +143,60 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleFor(x => x.Router.DefaultRoute).Must((request, route) => RouteResolves(request.Router, route))
                 .WithMessage("Default route targets and backup groups must refer to configured exits or groups");
         });
+    }
+
+    private static InlineValidator<LocalWarpExitTarget> CreateLocalWarpValidator() {
+        var validator = new InlineValidator<LocalWarpExitTarget>();
+        validator.RuleFor(x => x.Protocols).NotNull().NotEmpty()
+            .Must(protocols => protocols is not null && protocols.All(protocol => Enum.IsDefined(protocol)) &&
+                               protocols.Distinct().Count() == protocols.Count)
+            .WithMessage("LocalWarp protocols must be non-empty, valid, and unique");
+        validator.RuleFor(x => x.SelectionMode).IsInEnum();
+        validator.RuleFor(x => x.BalanceMode).IsInEnum();
+        validator.RuleFor(x => x.PoolSize).InclusiveBetween(1, 16);
+        validator.RuleFor(x => x.ReserveSize).InclusiveBetween(0, 8);
+        validator.RuleFor(x => x).Must(x => x.PoolSize + x.ReserveSize <= 16)
+            .WithMessage("LocalWarp pool and reserve size must total at most 16 slots");
+        validator.RuleFor(x => x.IngressFilter).NotNull().SetValidator(CreateLocationFilterValidator());
+        validator.RuleFor(x => x.EgressFilter).NotNull().SetValidator(CreateLocationFilterValidator());
+        return validator;
+    }
+
+    private static InlineValidator<WarpLocationFilter> CreateLocationFilterValidator() {
+        var validator = new InlineValidator<WarpLocationFilter>();
+        validator.RuleFor(x => x.Mode).IsInEnum();
+        validator.RuleFor(x => x).Custom((filter, context) => {
+            var codes = filter.Codes;
+            if (codes is null) {
+                context.AddFailure(nameof(filter.Codes), "Location code list is required");
+                return;
+            }
+
+            for (var index = 0; index < codes.Count; index++) {
+                var code = codes[index];
+                if (code is not null)
+                    codes[index] = code.Trim().ToUpperInvariant();
+            }
+
+            var validCodes = codes.All(code => code is not null && IsWarpLocationCode(code));
+            if (filter.Mode == WarpLocationFilterMode.Any) {
+                if (codes.Count != 0)
+                    context.AddFailure(nameof(filter.Codes), "Any location filter requires an empty code list");
+                return;
+            }
+
+            if (filter.Mode is WarpLocationFilterMode.AllowOnly or WarpLocationFilterMode.Exclude) {
+                if (codes.Count == 0)
+                    context.AddFailure(nameof(filter.Codes), "Location filter requires at least one code");
+                else if (!validCodes)
+                    context.AddFailure(nameof(filter.Codes), "Location codes must contain 2 to 5 Latin letters");
+            }
+        });
+        return validator;
+    }
+
+    private static bool IsWarpLocationCode(string code) {
+        return code.Length is >= 2 and <= 5 && code.All(character => character is >= 'A' and <= 'Z');
     }
 
     private static bool RouteResolves(RouterSettingsDto? settings, RouterRoute? route) {

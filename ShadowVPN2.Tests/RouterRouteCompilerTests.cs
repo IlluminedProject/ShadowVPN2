@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.Json;
 using AwesomeAssertions;
 using ShadowVPN2.Contracts.Routing;
@@ -8,6 +9,7 @@ using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Routing;
+using ShadowVPN2.Infrastructure;
 using Xunit;
 
 namespace ShadowVPN2.Tests;
@@ -40,7 +42,8 @@ public sealed class RouterRouteCompilerTests {
         remoteOutbound.BindInterface.Should().Be("mesh999");
         remoteOutbound.Network.Should().Contain(["tcp", "udp"]);
         compiled.Outbounds.OfType<DirectOutboundConfig>().Should().Contain(outbound => outbound.RoutingMark == 77);
-        compiled.Selectors.Should().Contain(selector => selector.Tag == "router-default");
+        var selector = compiled.Selectors.Should().ContainSingle(item => item.Tag == "router-default").Which;
+        selector.Default.Should().Be(compiled.ExitOutboundTags[directId]);
         compiled.Final.Should().Be("router-default");
     }
 
@@ -325,6 +328,211 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
+    public void LocalWarp_hybrid_pool_compiles_wireguard_masque_and_sticky_urltest() {
+        var (local, remote) = CreateNodes();
+        local.Warp = new NodeWarpSettings { PoolSize = 2, BindInterface = "warp0" };
+        var wgAccountId = Guid.NewGuid();
+        var masqueAccountId = Guid.NewGuid();
+        var exit = CreateLocalWarpExit(WarpLoadBalanceMode.Sticky);
+        var router = CreateLocalWarpRouter(exit);
+        var wgAccount = CreateWireGuardAccount();
+        var masqueAccount = CreateMasqueAccount();
+        var state = new NodeWarpState {
+            ActivePool = [
+                new NodeWarpPoolSlot(wgAccountId, WarpScanProtocol.AmneziaWg, "192.0.2.10", 2408, "FRA", "DE",
+                    0, 15, new WarpAmneziaWgOptions { Jc = 3, Jmin = 50, Jmax = 100, S1 = 20 }, null),
+                new NodeWarpPoolSlot(masqueAccountId, WarpScanProtocol.Masque, "192.0.2.11", 443, "HEL", "FI",
+                    0, 20, null, "warp.example.test")
+            ]
+        };
+        var compiled = Compile(router, local, remote,
+            new Dictionary<Guid, EntityWarpAccount> { [wgAccountId] = wgAccount, [masqueAccountId] = masqueAccount },
+            state);
+
+        var exitTag = $"router-exit-{exit.Id:N}";
+        compiled.ExitOutboundTags[exit.Id].Should().Be(exitTag);
+        var endpoint = compiled.Endpoints.Should().ContainSingle().Which.Should().BeOfType<WireGuardEndpointConfig>()
+            .Which;
+        endpoint.Tag.Should().Be(exitTag + "-s0");
+        endpoint.System.Should().BeFalse();
+        endpoint.Mtu.Should().BeNull();
+        endpoint.BindInterface.Should().Be("warp0");
+        endpoint.Jc.Should().Be(3);
+        endpoint.Peers.Should().ContainSingle().Which.Address.Should().Be("192.0.2.10");
+
+        var masque = compiled.Outbounds.OfType<MasqueOutboundConfig>().Should().ContainSingle().Which;
+        masque.Tag.Should().Be(exitTag + "-s1");
+        masque.Profile.Should().Be("cloudflare");
+        masque.VHttp.Should().Be("h3");
+        masque.BindInterface.Should().Be("warp0");
+        masque.Tls!.ServerName.Should().Be("warp.example.test");
+
+        var urlTest = compiled.Outbounds.OfType<UrlTestOutboundConfig>().Should().ContainSingle().Which;
+        urlTest.Tag.Should().Be(exitTag);
+        urlTest.Outbounds.Should().Equal(exitTag + "-s0", exitTag + "-s1");
+        urlTest.Url.Should().Be(router.DefaultProbeUrl);
+        urlTest.Interval.Should().Be("30s");
+        urlTest.Mode.Should().Be("round_robin");
+        urlTest.Balancer.Should().BeEquivalentTo(new {
+            Pool = 2, PoolTolerance = (int?)0, StickyHash = new[] { "source_ip", "domain" }
+        });
+        compiled.Inbounds.OfType<SocksInboundConfig>()
+            .Single(inbound => inbound.Tag == RouterRouteCompiler.ProbeInboundTag).Users
+            .Should().Contain(user => user.Username == exitTag);
+
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize<OutboundConfig>(urlTest,
+            SingBoxService.SerializerOptions));
+        var root = document.RootElement;
+        root.GetProperty("type").GetString().Should().Be("urltest");
+        root.GetProperty("mode").GetString().Should().Be("round_robin");
+        root.GetProperty("balancer").GetProperty("pool").GetInt32().Should().Be(2);
+        root.GetProperty("balancer").GetProperty("pool_tolerance").GetInt32().Should().Be(0);
+        root.GetProperty("balancer").GetProperty("sticky_hash").EnumerateArray().Select(item => item.GetString())
+            .Should().Equal("source_ip", "domain");
+    }
+
+    [Theory]
+    [InlineData(WarpLoadBalanceMode.RoundRobin, "round_robin", false, false)]
+    [InlineData(WarpLoadBalanceMode.Failover, "failover", true, false)]
+    [InlineData(WarpLoadBalanceMode.LowestLatency, "least_test", true, true)]
+    public void LocalWarp_urltest_modes_serialize_exact_shape(WarpLoadBalanceMode balanceMode, string expectedMode,
+        bool omitBalancer, bool hasTolerance) {
+        var (local, remote) = CreateNodes();
+        var firstAccountId = Guid.NewGuid();
+        var secondAccountId = Guid.NewGuid();
+        var exit = CreateLocalWarpExit(balanceMode);
+        var state = new NodeWarpState {
+            ActivePool = [
+                new NodeWarpPoolSlot(firstAccountId, WarpScanProtocol.WireGuard, "192.0.2.10", 2408, null, null,
+                    null, null, null, null),
+                new NodeWarpPoolSlot(secondAccountId, WarpScanProtocol.WireGuard, "192.0.2.12", 2408, null, null,
+                    null, null, null, null)
+            ]
+        };
+        var compiled = Compile(CreateLocalWarpRouter(exit), local, remote,
+            new Dictionary<Guid, EntityWarpAccount> {
+                [firstAccountId] = CreateWireGuardAccount(), [secondAccountId] = CreateWireGuardAccount()
+            }, state);
+        var urlTest = compiled.Outbounds.OfType<UrlTestOutboundConfig>().Should().ContainSingle().Which;
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize<OutboundConfig>(urlTest,
+            SingBoxService.SerializerOptions));
+        var root = document.RootElement;
+        root.GetProperty("mode").GetString().Should().Be(expectedMode);
+        root.TryGetProperty("balancer", out var balancer).Should().Be(!omitBalancer);
+        root.TryGetProperty("tolerance", out var tolerance).Should().Be(hasTolerance);
+        if (balanceMode == WarpLoadBalanceMode.RoundRobin)
+            balancer.GetProperty("sticky_hash")[0].GetString().Should().Be("none");
+        if (hasTolerance) tolerance.GetInt32().Should().Be(50);
+    }
+
+    [Fact]
+    public void LocalWarp_empty_or_invalid_pool_fails_closed_and_single_valid_slot_is_direct() {
+        var (local, remote) = CreateNodes();
+        var exit = CreateLocalWarpExit(WarpLoadBalanceMode.Sticky);
+        var router = CreateLocalWarpRouter(exit);
+        var empty = Compile(router, local, remote, localWarpState: new NodeWarpState());
+        empty.ExitOutboundTags[exit.Id].Should().Be(RouterRouteCompiler.BlockTag);
+        empty.Outbounds.OfType<UrlTestOutboundConfig>().Should().BeEmpty();
+
+        var accountId = Guid.NewGuid();
+        var state = new NodeWarpState {
+            ActivePool = [
+                new NodeWarpPoolSlot(accountId, WarpScanProtocol.WireGuard, "192.0.2.10", 2408, null, null,
+                    null, null, null, null)
+            ]
+        };
+        var single = Compile(router, local, remote,
+            new Dictionary<Guid, EntityWarpAccount> { [accountId] = CreateWireGuardAccount() }, state);
+        var slotTag = $"router-exit-{exit.Id:N}-s0";
+        single.ExitOutboundTags[exit.Id].Should().Be(slotTag);
+        single.Outbounds.OfType<UrlTestOutboundConfig>().Should().BeEmpty();
+        single.Inbounds.OfType<SocksInboundConfig>()
+            .Single(inbound => inbound.Tag == RouterRouteCompiler.ProbeInboundTag).Users
+            .Should().Contain(user => user.Username == slotTag);
+    }
+
+    [Fact]
+    public void Multiple_empty_LocalWarp_exits_in_one_group_compile_fail_closed() {
+        var (local, remote) = CreateNodes();
+        var first = CreateLocalWarpExit(WarpLoadBalanceMode.Sticky);
+        var second = CreateLocalWarpExit(WarpLoadBalanceMode.Failover);
+        var router = CreateLocalWarpRouter(first);
+        router.Exits.Add(second);
+        router.Groups[0].ExitIds.Add(second.Id);
+        var compiled = Compile(router, local, remote);
+
+        Assert.Contains(RouterRouteCompiler.BlockTag,
+            compiled.Selectors.Single().Outbounds);
+    }
+
+    [Fact]
+    public async Task Generated_LocalWarp_hybrid_urltest_configuration_passes_pinned_sing_box_check() {
+        var (local, remote) = CreateNodes();
+        var wgAccountId = Guid.NewGuid();
+        var masqueAccountId = Guid.NewGuid();
+        var exit = CreateLocalWarpExit(WarpLoadBalanceMode.Sticky);
+        var state = new NodeWarpState {
+            ActivePool = [
+                new NodeWarpPoolSlot(wgAccountId, WarpScanProtocol.AmneziaWg, "192.0.2.10", 2408, null, null,
+                    null, null, new WarpAmneziaWgOptions { Jc = 3, Jmin = 50, Jmax = 100, S1 = 20 }, null),
+                new NodeWarpPoolSlot(masqueAccountId, WarpScanProtocol.Masque, "192.0.2.11", 443, null, null,
+                    null, null, null, "warp.example.test")
+            ]
+        };
+        await CheckConfigAsync(Compile(CreateLocalWarpRouter(exit), local, remote,
+            new Dictionary<Guid, EntityWarpAccount> {
+                [wgAccountId] = CreateWireGuardAccount(), [masqueAccountId] = CreateMasqueAccount()
+            }, state), true);
+    }
+
+    private static RouterConfiguration CreateLocalWarpRouter(RouterExit exit) {
+        var groupId = Guid.NewGuid();
+        return new RouterConfiguration {
+            Enabled = true,
+            RelayPort = 18081,
+            DefaultProbeUrl = "https://www.gstatic.com/generate_204",
+            Exits = [exit],
+            Groups = [new RouterGroup { Id = groupId, Name = "WARP", ExitIds = [exit.Id] }],
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
+        };
+    }
+
+    private static RouterExit CreateLocalWarpExit(WarpLoadBalanceMode balanceMode) {
+        return new RouterExit {
+            Id = Guid.NewGuid(), Name = "Local WARP",
+            Target = CreateDefaultLocalWarp(balanceMode)
+        };
+    }
+
+    private static LocalWarpExitTarget CreateDefaultLocalWarp(WarpLoadBalanceMode balanceMode) {
+        var target = LocalWarpExitTarget.CreateDefault();
+        target.PoolSize = 2;
+        target.ReserveSize = 0;
+        target.BalanceMode = balanceMode;
+        return target;
+    }
+
+    private static EntityWarpAccount CreateWireGuardAccount() {
+        return new EntityWarpAccount {
+            Id = "WarpAccounts/wireguard", Name = "WireGuard test account",
+            WireGuardPrivateKey = AwgKeyGenerator.GenerateKeyPair().PrivateKeyBase64,
+            WireGuardPeerPublicKey = AwgKeyGenerator.GenerateKeyPair().PublicKeyBase64,
+            WireGuardIpv4 = "172.16.0.2", WireGuardIpv6 = "2001:db8::2"
+        };
+    }
+
+    private static EntityWarpAccount CreateMasqueAccount() {
+        using var client = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var peer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return new EntityWarpAccount {
+            Id = "WarpAccounts/masque", Name = "MASQUE test account",
+            MasquePrivateKey = Convert.ToBase64String(client.ExportECPrivateKey()),
+            MasquePeerPublicKey = Convert.ToBase64String(peer.ExportSubjectPublicKeyInfo()),
+            MasqueIpv4 = "172.16.0.2", MasqueIpv6 = "2001:db8::2"
+        };
+    }
+
+    [Fact]
     public async Task Generated_router_configuration_passes_pinned_sing_box_check() {
         var (local, remote) = CreateNodes();
         var exitId = Guid.NewGuid();
@@ -348,6 +556,7 @@ public sealed class RouterRouteCompilerTests {
         compiled.Outbounds.Should().NotContain(outbound => outbound is SelectorOutboundConfig);
         var config = new SingBoxConfig {
             Inbounds = compiled.Inbounds.ToList(), Outbounds = compiled.Outbounds.ToList(),
+            Endpoints = compiled.Endpoints.ToList(),
             Route = new SingBoxRouteConfig {
                 Rules = baseRules,
                 RuleSet = [],
@@ -382,10 +591,11 @@ public sealed class RouterRouteCompilerTests {
     }
 
     private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,
-        EntityClusterNode remote) {
-        return new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote], "user", "secret",
-            19091, "process-secret", address => address == local.AwgMeshIp ? "mesh999" : null,
-            "/tmp/router-rulesets");
+        EntityClusterNode remote, IReadOnlyDictionary<Guid, EntityWarpAccount>? warpAccounts = null,
+        NodeWarpState? localWarpState = null) {
+        return new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote],
+            warpAccounts ?? new Dictionary<Guid, EntityWarpAccount>(), localWarpState, "user", "secret", 19091,
+            "process-secret", address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
     }
 
     private static (EntityClusterNode Local, EntityClusterNode Remote) CreateNodes() {

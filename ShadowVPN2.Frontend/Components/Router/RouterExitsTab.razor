@@ -1,8 +1,9 @@
+@using ShadowVPN2.Contracts.Geo
 <section aria-label="Router exits">
     <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
         <div>
             <h2 class="h4 mb-1">Exits</h2>
-            <p class="text-body-secondary mb-0">Local direct and remote node egress targets.</p>
+            <p class="text-body-secondary mb-0">Local direct, remote node, and Local WARP pool egress targets.</p>
         </div>
         <button class="btn btn-outline-primary" type="button" @onclick="Add">Add exit</button>
     </div>
@@ -15,7 +16,7 @@
             {
                 <tr @key="exit.Id">
                     <th scope="row">@exit.Name</th>
-                    <td>@(exit.Target is LocalDirectExitTarget ? "Local direct" : "Node exit")</td>
+                    <td>@ExitKind(exit.Target)</td>
                     <td>@ExitSummary(exit)</td>
                     <td>@ExitUsage(exit)</td>
                     <td><button class="btn btn-sm btn-outline-primary" type="button" @onclick="() => _editing = exit">Edit</button></td>
@@ -28,7 +29,8 @@
 
 @if (_editing is not null)
 {
-    <RouterDrawer Title="Edit router exit" OnClose="Close" DeleteText="Delete" OnDelete="() => _pendingDelete = _editing">
+    <RouterDrawer @key="_editing.Id" Title="Edit router exit" OnClose="Close" DeleteText="Delete"
+                  OnDelete="() => _pendingDelete = _editing">
         <div class="row g-3">
             <div class="col-md-6 field">
                 <label class="form-label" for="exit-name">Name</label>
@@ -36,11 +38,13 @@
             </div>
             <div class="col-md-6 field">
                 <label class="form-label" for="exit-kind">Type</label>
-                <select id="exit-kind" class="form-select" value="@(_editing.Target is LocalDirectExitTarget ? "local" : "node")"
-                        @onchange="ChangeKind">
-                    <option value="node">Node exit</option>
-                    <option value="local">Local direct</option>
-                </select>
+                    <select id="exit-kind" class="form-select"
+                            value="@(_editing.Target switch { LocalDirectExitTarget => "local", LocalWarpExitTarget => "warp", _ => "node" })"
+                            @onchange="ChangeKind">
+                        <option value="node">Node exit</option>
+                        <option value="local">Local direct</option>
+                        <option value="warp">Local WARP pool</option>
+                    </select>
             </div>
 
             @if (_editing.Target is NodeExitTarget target)
@@ -54,6 +58,13 @@
                             <option value="@node.NodeId">@node.Name</option>
                         }
                     </InputSelect>
+                </div>
+            }
+            else if (_editing.Target is LocalWarpExitTarget warp)
+            {
+                <div class="col-12">
+                    <LocalWarpExitEditor Target="warp" Nodes="Nodes" RouterApi="RouterApi"
+                                         IsSavedExit="SavedExitIds.Contains(_editing.Id)" Changed="Notify"/>
                 </div>
             }
             else if (_editing.Target is LocalDirectExitTarget direct)
@@ -88,6 +99,8 @@
 @code {
     [Parameter, EditorRequired] public RouterSettingsDto Model { get; set; } = new();
     [Parameter, EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter] public IReadOnlySet<Guid> SavedExitIds { get; set; } = new HashSet<Guid>();
     [Parameter] public EventCallback Changed { get; set; }
 
     private RouterExit? _editing;
@@ -106,16 +119,46 @@
     private void ChangeKind(ChangeEventArgs args)
     {
         if (_editing is null) return;
-        _editing.Target = args.Value?.ToString() == "local" ? new LocalDirectExitTarget() : new NodeExitTarget();
+        _editing.Target = args.Value?.ToString() switch
+        {
+                "local" => new LocalDirectExitTarget(),
+                "warp" => LocalWarpExitTarget.CreateDefault(),
+                _ => new NodeExitTarget()
+        };
         Notify();
     }
 
-    private string ExitSummary(RouterExit exit)
+    private static string ExitKind(RouterExitTarget target) => target switch
     {
-        if (exit.Target is LocalDirectExitTarget) return "Local bind";
-        if (exit.Target is not NodeExitTarget nodeTarget) return string.Empty;
-        return Nodes.FirstOrDefault(node => node.NodeId == nodeTarget.NodeId)?.Name ?? "No node selected";
+            LocalDirectExitTarget => "Local direct",
+            LocalWarpExitTarget => "Local WARP pool",
+            _ => "Node exit"
+    };
+
+    private string ExitSummary(RouterExit exit) => exit.Target switch
+    {
+            LocalDirectExitTarget => "Local bind",
+            LocalWarpExitTarget target => WarpSummary(target),
+            NodeExitTarget node => NodeName(node.NodeId),
+            _ => string.Empty
+    };
+
+    private static string WarpSummary(LocalWarpExitTarget target)
+    {
+        var protocols = string.Join(", ", target.Protocols.Select(protocol => protocol switch
+        {
+            WarpScanProtocol.WireGuard => "WG",
+            WarpScanProtocol.AmneziaWg => "AWG",
+            WarpScanProtocol.Masque => "H3",
+            _ => "H2"
+        }));
+        var ingress = target.IngressFilter.Mode == WarpLocationFilterMode.Any ? "" : $"In: {string.Join(",", target.IngressFilter.Codes.Select(code => $"{CloudflareColocationCatalog.GetFlagEmoji(code)}{code}"))}";
+        var egress = target.EgressFilter.Mode == WarpLocationFilterMode.Any ? "" : $"Out: {string.Join(",", target.EgressFilter.Codes.Select(code => $"{GeoCountryCatalog.GetFlagEmoji(code)}{code}"))}";
+        var filters = string.Join(" · ", new[] { ingress, egress }.Where(value => !string.IsNullOrEmpty(value)));
+        return $"{protocols} · {target.SelectionMode} · {target.PoolSize}+{target.ReserveSize} · {target.BalanceMode}" + (filters.Length == 0 ? "" : $" · {filters}");
     }
+
+    private string NodeName(Guid id) => Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? "No node selected";
 
     private int ExitUsage(RouterExit exit)
     {

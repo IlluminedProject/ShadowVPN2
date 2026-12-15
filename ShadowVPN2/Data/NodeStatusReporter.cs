@@ -2,7 +2,9 @@
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Networking;
+using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Cluster;
+using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure.Configurations;
 using ShadowVPN2.Infrastructure.Containers.Registry.Models;
@@ -15,6 +17,7 @@ public sealed class NodeStatusReporter(
     IEnumerable<INodeStatusCheck> checks,
     UpdaterClient updaterClient,
     NodeDomainDnsCheck domainDnsCheck,
+    IServiceProvider? services,
     ILogger<NodeStatusReporter> logger) : BackgroundService {
     private static readonly TimeSpan PublishInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CheckTimeout = TimeSpan.FromSeconds(10);
@@ -27,6 +30,13 @@ public sealed class NodeStatusReporter(
 
     public static string GetStateId(Guid nodeId) {
         return $"NodeRuntimeStates/{nodeId:D}";
+    }
+
+    public Task NotifyWarpStateChangedAsync(CancellationToken cancellationToken = default) {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_publishRequested.CurrentCount == 0)
+            _publishRequested.Release();
+        return Task.CompletedTask;
     }
 
     public async Task<IReadOnlyDictionary<Guid, EntityNodeRuntimeState>> GetStatesAsync(
@@ -164,13 +174,47 @@ public sealed class NodeStatusReporter(
                 results[NodeDomainDnsCheck.CheckId] = failure;
             }
 
-            var state = new EntityNodeRuntimeState {
-                Id = GetStateId(nodeId), NodeId = nodeId, InstanceId = _instanceId,
-                StartedAt = _startedAt, HeartbeatAt = DateTimeOffset.UtcNow,
-                Metadata = _metadata, Checks = results, DomainDns = dns.Snapshot
-            };
             using var session = documentStore.OpenAsyncSession();
-            await session.StoreAsync(state, state.Id, cancellationToken);
+            var id = GetStateId(nodeId);
+            var previous = await session.LoadAsync<EntityNodeRuntimeState>(id, cancellationToken);
+            var warpPool = services?.GetService<NodeWarpPoolService>();
+            var warp = warpPool?.IsHydrated == true ? warpPool.State : previous?.Warp;
+            if (warp is not null && warpPool?.IsHydrated != true &&
+                previous?.Checks.TryGetValue("local-warp", out var previousWarpCheck) == true) {
+                results["local-warp"] = previousWarpCheck;
+            }
+
+            if (warp is not null && warpPool?.IsHydrated == true) {
+                var active = warp.ActivePool.Count;
+                var countries = warp.ActivePool.Select(slot => slot.Country)
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+                results["local-warp"] = new NodeCheckResult {
+                    Status = warp.Phase switch {
+                        NodeWarpPhase.Ready => NodeCheckStatus.Healthy,
+                        NodeWarpPhase.Degraded or NodeWarpPhase.Failed => NodeCheckStatus.Unhealthy,
+                        _ => NodeCheckStatus.Unknown
+                    },
+                    CheckedAt = DateTimeOffset.UtcNow,
+                    ValidUntil = DateTimeOffset.UtcNow.Add(PublishInterval),
+                    Message = countries.Length == 0
+                        ? $"{active} active"
+                        : $"{active} active ({string.Join(", ", countries)})"
+                };
+            }
+
+            var state = previous ?? new EntityNodeRuntimeState {
+                Id = id, NodeId = nodeId, InstanceId = _instanceId, StartedAt = _startedAt
+            };
+            state.InstanceId = _instanceId;
+            state.StartedAt = _startedAt;
+            state.HeartbeatAt = DateTimeOffset.UtcNow;
+            state.Metadata = _metadata;
+            state.Checks = results;
+            state.DomainDns = dns.Snapshot;
+            state.Warp = warp;
+            if (previous is null)
+                await session.StoreAsync(state, state.Id, cancellationToken);
             await session.SaveChangesAsync(cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {

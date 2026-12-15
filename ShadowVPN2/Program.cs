@@ -1,4 +1,5 @@
 using Serilog;
+using Serilog.Events;
 using ShadowVPN2.Frontend.Components;
 using ShadowVPN2.Hubs;
 using ShadowVPN2.Infrastructure;
@@ -29,7 +30,16 @@ try {
     app.UseMiddleware<PanelPathMiddleware>();
     app.UseMiddleware<NaiveProxyMiddleware>();
     app.UseRouting();
-    app.UseSerilogRequestLogging();
+    app.UseSerilogRequestLogging(options => {
+        var defaultLevel = options.GetLevel;
+        options.GetLevel = (context, elapsed, exception) =>
+            exception is null && context.Response.StatusCode is >= 200 and < 300 &&
+            HttpMethods.IsGet(context.Request.Method) &&
+            (context.Request.Path.StartsWithSegments("/api/router/warp/scans") ||
+             context.Request.Path.StartsWithSegments("/api/router/warp/internal/scans"))
+                ? LogEventLevel.Debug
+                : defaultLevel(context, elapsed, exception);
+    });
 
     // Configure the HTTP request pipeline.
     if (!app.Environment.IsDevelopment()) {

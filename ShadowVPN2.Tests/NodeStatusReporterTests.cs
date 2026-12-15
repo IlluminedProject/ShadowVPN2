@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Contracts.Nodes;
+using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Cluster;
 using ShadowVPN2.Entities;
@@ -15,6 +16,40 @@ using Xunit;
 namespace ShadowVPN2.Tests;
 
 public sealed class NodeStatusReporterTests(RavenServerFixture server) : IClassFixture<RavenServerFixture> {
+    [RavenServerFact]
+    public async Task Existing_local_warp_check_timestamp_is_not_refreshed_before_pool_hydration() {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var store = await server.CreateStoreAsync(timeout.Token);
+        var nodeId = Guid.NewGuid();
+        var checkedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        using (var session = store.OpenAsyncSession()) {
+            await session.StoreAsync(new EntityNodeRuntimeState {
+                Id = NodeStatusReporter.GetStateId(nodeId), NodeId = nodeId, InstanceId = "old",
+                StartedAt = checkedAt.AddHours(-1), HeartbeatAt = checkedAt,
+                Checks = new Dictionary<string, NodeCheckResult> {
+                    ["local-warp"] = new() {
+                        Status = NodeCheckStatus.Healthy, CheckedAt = checkedAt, ValidUntil = checkedAt.AddHours(1)
+                    }
+                },
+                Warp = new NodeWarpState { Phase = NodeWarpPhase.Ready }
+            });
+            await session.SaveChangesAsync(timeout.Token);
+        }
+
+        var options = Options.Create(new LocalConfiguration { NodeId = nodeId });
+        var updater = new UpdaterClient(Options.Create(new UpdaterOptions()), NullLogger<UpdaterClient>.Instance);
+        using var reporter = new NodeStatusReporter(store, options, [], updater,
+            CreateDnsCheck(store, options), null, NullLogger<NodeStatusReporter>.Instance);
+        await reporter.StartAsync(timeout.Token);
+        try {
+            var state = await WaitForReportAsync(reporter, nodeId, timeout.Token, "old");
+            Assert.NotEqual("old", state.InstanceId);
+            Assert.NotNull(state.Warp);
+            Assert.Equal(checkedAt, state.Checks["local-warp"].CheckedAt);
+        }
+        finally { await reporter.StopAsync(timeout.Token); }
+    }
+
     [RavenServerFact]
     public async Task Blocked_check_does_not_block_reporting_and_restart_discards_old_results() {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -31,7 +66,7 @@ public sealed class NodeStatusReporterTests(RavenServerFixture server) : IClassF
         }
 
         var dnsCheck = CreateDnsCheck(store, options);
-        using var reporter = new NodeStatusReporter(store, options, [check], updater, dnsCheck,
+        using var reporter = new NodeStatusReporter(store, options, [check], updater, dnsCheck, null,
             NullLogger<NodeStatusReporter>.Instance);
         await reporter.StartAsync(timeout.Token);
         try {
@@ -51,7 +86,7 @@ public sealed class NodeStatusReporterTests(RavenServerFixture server) : IClassF
                 await session.SaveChangesAsync(timeout.Token);
             }
 
-            using var restarted = new NodeStatusReporter(store, options, [], updater, dnsCheck,
+            using var restarted = new NodeStatusReporter(store, options, [], updater, dnsCheck, null,
                 NullLogger<NodeStatusReporter>.Instance);
             await restarted.StartAsync(timeout.Token);
             try {
@@ -88,8 +123,9 @@ public sealed class NodeStatusReporterTests(RavenServerFixture server) : IClassF
         }
 
         var updater = new UpdaterClient(Options.Create(new UpdaterOptions()), NullLogger<UpdaterClient>.Instance);
-        using var reporter = new NodeStatusReporter(store, options, [], updater, CreateDnsCheck(store, options),
+        using var reporter = new NodeStatusReporter(store, options, [], updater, CreateDnsCheck(store, options), null,
             NullLogger<NodeStatusReporter>.Instance);
+
         await reporter.StartAsync(timeout.Token);
         try {
             EntityNodeRuntimeState success;

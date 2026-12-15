@@ -63,6 +63,7 @@ public sealed class RouterSettingsService(
         }, cancellationToken);
     }
 
+
     private static string GenerateSecret() {
         return Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
     }
