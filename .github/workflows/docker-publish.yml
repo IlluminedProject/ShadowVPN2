@@ -4,13 +4,62 @@ on:
     push:
         branches:
             - master
+    pull_request:
+        branches:
+            - master
 
 permissions:
     contents: read
-    packages: write
+
+concurrency:
+    group: publish-app
+    cancel-in-progress: false
 
 jobs:
+    test:
+        runs-on: ubuntu-latest
+        steps:
+            -   name: Check out repository
+                uses: actions/checkout@v4
+
+            -   name: Set up .NET
+                uses: actions/setup-dotnet@v4
+                with:
+                    dotnet-version: 10.0.x
+
+            -   name: Run tests
+                run: dotnet test ShadowVPN2.slnx --configuration Release
+
+    changes:
+        if: github.event_name == 'push'
+        runs-on: ubuntu-latest
+        outputs:
+            app: ${{ steps.filter.outputs.app }}
+        steps:
+            -   name: Check out repository
+                uses: actions/checkout@v4
+                with:
+                    fetch-depth: 0
+
+            -   name: Filter application image changes
+                id: filter
+                uses: dorny/paths-filter@v3
+                with:
+                    filters: |
+                        app:
+                          - '**'
+                          - '!README.md'
+                          - '!**/README.md'
+                          - '!**/*Tests/**'
+                          - '!**/*.Tests/**'
+                          - '!ShadowVPN2.Updater/**'
+
     publish:
+        if: github.event_name == 'push' && needs.changes.outputs.app == 'true'
+        needs: [ test, changes ]
+        permissions:
+            contents: read
+            packages: write
         runs-on: ubuntu-latest
         steps:
             -   name: Check out repository
@@ -51,5 +100,5 @@ jobs:
                     push: true
                     tags: ${{ steps.metadata.outputs.tags }}
                     labels: ${{ steps.metadata.outputs.labels }}
-                    cache-from: type=gha
-                    cache-to: type=gha,mode=max
+                    cache-from: type=gha,scope=app
+                    cache-to: type=gha,mode=max,scope=app

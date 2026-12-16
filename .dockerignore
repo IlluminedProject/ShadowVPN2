@@ -17,6 +17,8 @@
 **/docker-compose*
 !docker-compose.ghcr.yml
 **/Dockerfile*
+**/*Tests/**
+**/*.Tests/**
 **/node_modules
 **/npm-debug.log
 **/obj
