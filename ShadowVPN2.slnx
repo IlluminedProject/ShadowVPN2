@@ -6,6 +6,9 @@
     <Project Path="ShadowVPN2.Infrastructure.RavenDb/ShadowVPN2.Infrastructure.RavenDb.csproj"/>
     <Project Path="ShadowVPN2.Infrastructure.Containers/ShadowVPN2.Infrastructure.Containers.csproj"/>
     <Project Path="ShadowVPN2.Updater/ShadowVPN2.Updater.csproj"/>
+    <Folder Name="/!Solution Items/">
+        <File Path="Directory.Packages.props"/>
+    </Folder>
     <Folder Name="/Tests/">
         <Project Path="ShadowVPN2.Tests/ShadowVPN2.Tests.csproj"/>
         <Project Path="ShadowVPN2.Infrastructure.Containers.Tests/ShadowVPN2.Infrastructure.Containers.Tests.csproj"/>

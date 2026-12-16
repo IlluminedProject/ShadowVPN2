@@ -9,10 +9,10 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App"/>
-    <PackageReference Include="Blazilla" Version="3.0.1"/>
-    <PackageReference Include="QRCoder" Version="1.9.0"/>
+    <PackageReference Include="Blazilla"/>
+    <PackageReference Include="QRCoder"/>
     <ProjectReference Include="..\ShadowVPN2.Contracts\ShadowVPN2.Contracts.csproj"/>
-    <PackageReference Include="RandomFriendlyNameGenerator" Version="1.0.9"/>
+    <PackageReference Include="RandomFriendlyNameGenerator"/>
   </ItemGroup>
 
   <ItemGroup>

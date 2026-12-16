@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ShadowVPN2.Contracts/ShadowVPN2.Contracts.csproj"/>
-    <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.1"/>
+    <PackageReference Include="Microsoft.Extensions.Http"/>
   </ItemGroup>
 </Project>

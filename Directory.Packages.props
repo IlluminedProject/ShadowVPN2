@@ -1,0 +1,33 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="AwesomeAssertions" Version="9.6.0"/>
+    <PackageVersion Include="Blazilla" Version="3.0.1"/>
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0"/>
+    <PackageVersion Include="Certes" Version="4.1.0"/>
+    <PackageVersion Include="DnsClient" Version="1.8.0"/>
+    <PackageVersion Include="FluentValidation" Version="12.2.0"/>
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="10.0.7"/>
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1"/>
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.0"/>
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.1"/>
+    <PackageVersion Include="Microsoft.Extensions.Resilience" Version="10.8.0"/>
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.12.0"/>
+    <PackageVersion Include="OpenIddict.Client" Version="7.10.1"/>
+    <PackageVersion Include="OpenIddict.Client.SystemNetHttp" Version="7.7.0"/>
+    <PackageVersion Include="QRCoder" Version="1.9.0"/>
+    <PackageVersion Include="RandomFriendlyNameGenerator" Version="1.0.9"/>
+    <PackageVersion Include="RavenDB.Client" Version="7.2.11"/>
+    <PackageVersion Include="RavenDB.Identity" Version="9.0.1"/>
+    <PackageVersion Include="Serilog" Version="4.4.2"/>
+    <PackageVersion Include="Serilog.AspNetCore" Version="11.0.1"/>
+    <PackageVersion Include="Serilog.Sinks.File" Version="8.0.0"/>
+    <PackageVersion Include="System.Reactive" Version="7.0.0"/>
+    <PackageVersion Include="System.Text.Json" Version="11.0.1"/>
+    <PackageVersion Include="TruePath.SystemIo" Version="2.0.0"/>
+    <PackageVersion Include="xunit" Version="2.9.3"/>
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2"/>
+  </ItemGroup>
+</Project>
