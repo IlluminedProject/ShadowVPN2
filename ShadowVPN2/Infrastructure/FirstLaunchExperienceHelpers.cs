@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Raven.Client.Documents;
+using Raven.Client.Documents.Conventions;
 using Raven.Client.ServerWide.Operations;
 using Serilog;
 using ShadowVPN2.Contracts.Networking;
@@ -135,10 +136,23 @@ public static class FirstLaunchExperienceHelpers {
         using var httpClient = CreateHttpClient(seed);
         await FinishJoin(token, connectedTo, httpClient);
 
+        var clusterStore = new DocumentStore {
+            Urls = [$"https://{connectedTo}"],
+            Certificate = documentStore.Certificate,
+            Conventions = new DocumentConventions {
+                DisableTopologyUpdates = true,
+                DisableTopologyCache = true,
+                DisposeCertificate = false,
+                CreateHttpClient = documentStore.Conventions.CreateHttpClient,
+                HttpClientType = documentStore.Conventions.HttpClientType
+            }
+        };
+        clusterStore.Initialize();
         var adminClient = services.GetRequiredService<RavenDbClusterAdminClient>();
         var nodeAddress = $"https://100.64.0.{token.NodeNumber + 10}:8888";
         _logger.Information("Waiting for cluster membership");
-        var nodeTag = await adminClient.WaitForClusterMembershipAsync(nodeAddress);
+        var nodeTag = await adminClient.WaitForClusterMembershipAsync(clusterStore, nodeAddress);
+        clusterStore.Dispose();
         _logger.Information("RavenDB assigned node tag {NodeTag}", nodeTag);
         _logger.Information("Adding database node");
         await adminClient.AddDatabaseNodeAsync(documentStore.Database, nodeTag);

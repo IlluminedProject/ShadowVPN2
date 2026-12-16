@@ -81,17 +81,18 @@ public sealed class RavenDbClusterAdminClient(
     }
 
 
-    public async Task<string> WaitForClusterMembershipAsync(string nodeAddress,
+    public async Task<string> WaitForClusterMembershipAsync(IDocumentStore clusterStore, string nodeAddress,
         CancellationToken cancellationToken = default) {
         var normalizedNodeAddress = nodeAddress.TrimEnd('/');
         while (true) {
             cancellationToken.ThrowIfCancellationRequested();
-            var topology = await documentStore.Maintenance.Server.SendAsync(
+            var topology = await clusterStore.Maintenance.Server.SendAsync(
                 new GetClusterTopologyOperation(), cancellationToken);
             var member = topology.Topology.Members.FirstOrDefault(candidate =>
                 string.Equals(candidate.Value.TrimEnd('/'), normalizedNodeAddress,
                     StringComparison.OrdinalIgnoreCase));
-            if (!string.IsNullOrEmpty(member.Key))
+            if (!string.IsNullOrEmpty(member.Key) &&
+                topology.Status.TryGetValue(member.Key, out var status) && status.Connected)
                 return member.Key;
 
             logger.LogInformation("Waiting for RavenDB cluster membership for node at {NodeUrl}",
