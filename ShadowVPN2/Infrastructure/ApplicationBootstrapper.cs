@@ -36,7 +36,7 @@ public sealed class ApplicationBootstrapper(
 
             logger.LogInformation("Completing cluster join");
             await FirstLaunchExperienceHelpers.CompleteJoinAsync(join.Token, join.Response, join.ConnectedTo,
-                services.GetRequiredService<IDocumentStore>(), services);
+                join.PeerMeshIp, services.GetRequiredService<IDocumentStore>(), services);
             await RunMigrationsAsync();
             return;
         }

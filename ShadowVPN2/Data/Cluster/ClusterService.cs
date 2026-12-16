@@ -5,8 +5,6 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
-using Raven.Client.Exceptions;
-using Raven.Client.ServerWide.Operations;
 using Raven.Client.ServerWide.Operations.Certificates;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Entities;
@@ -229,24 +227,6 @@ public class ClusterService(
         }
     }
 
-    private async Task AddDatabaseNodeWithPropagationRetryAsync(string nodeTag) {
-        for (var attempt = 0;; attempt++) {
-            try {
-                await documentStore.Maintenance.Server.SendAsync(
-                    new AddDatabaseNodeOperation(documentStore.Database, nodeTag));
-                return;
-            }
-            catch (RavenException ex) when (
-                attempt < 9 &&
-                ex.ToString().Contains("is not part of the cluster", StringComparison.Ordinal)) {
-                logger.LogWarning(
-                    "RavenDB database topology is waiting for cluster member {NodeTag}, retry {Retry}",
-                    nodeTag, attempt + 1);
-                await Task.Delay(TimeSpan.FromMilliseconds(500));
-            }
-        }
-    }
-
     public async Task CompleteJoinAsync(ClusterCompleteJoinRequest request) {
         string? pendingNodeId;
         using (var lookupSession = documentStore.OpenAsyncSession()) {
@@ -290,22 +270,27 @@ public class ClusterService(
             LocalConfiguration.CertificatePfxPath.Value, null);
         var peers = await PeerCertificateTrustService.LoadAsync();
         var pins = peers.Select(peer => X509Certificate2.CreateFromPem(peer.CertificatePem)).ToArray();
-        var pendingIndex = Array.FindIndex(peers, peer => $"https://{peer.MeshIp}:8888" == nodeAddress);
+        try {
+            var pendingIndex = Array.FindIndex(peers, peer => $"https://{peer.MeshIp}:8888" == nodeAddress);
+            if (pendingIndex < 0) {
+                throw new InvalidOperationException(
+                    "The joining node certificate is missing from the local trust snapshot.");
+            }
 
-        if (pendingIndex < 0) {
+            using var lookupSession = documentStore.OpenAsyncSession();
+            var nodes = await lookupSession.Advanced.LoadStartingWithAsync<EntityClusterNode>(
+                "EntityClusterNodes/", pageSize: int.MaxValue);
+            var activeNodeUrls = nodes.Where(node => !node.JoinSecret.HasValue &&
+                                                     $"https://{node.AwgMeshIp}:8888" != nodeAddress)
+                .Select(node => $"https://{node.AwgMeshIp}:8888")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            await ravenDbClusterAdminClient.AddNodeToClusterAsync(nodeAddress, nodeTag, activeNodeUrls, certificate,
+                pins, pins[pendingIndex].Thumbprint, (remote, pin) => RavenDbCertificates.MatchesPin(remote, pin));
+        }
+        finally {
             foreach (var pin in pins)
                 pin.Dispose();
-            throw new InvalidOperationException(
-                "The joining node certificate is missing from the local trust snapshot.");
         }
-
-        using var lookupSession = documentStore.OpenAsyncSession();
-        var activeNodeTags = (await lookupSession.Advanced.LoadStartingWithAsync<EntityClusterNode>(
-                "EntityClusterNodes/", pageSize: int.MaxValue))
-            .Select(node => GetNodeTag(node.Number))
-            .ToHashSet(StringComparer.Ordinal);
-        await ravenDbClusterAdminClient.AddNodeToClusterAsync(nodeAddress, nodeTag, activeNodeTags, certificate, pins,
-            pins[pendingIndex].Thumbprint, (remote, pin) => RavenDbCertificates.MatchesPin(remote, pin));
     }
 
     public async Task DeleteNodeAsync(Guid nodeId, CancellationToken cancellationToken = default) {
@@ -345,7 +330,7 @@ public class ClusterService(
             try {
                 // Remove server node from cluster topology
                 logger.LogInformation("Removing server node {NodeTag} from RavenDB cluster", nodeTag);
-                await RemoveNodeFromRavenDbClusterAsync(nodeTag, cancellationToken);
+                await RemoveNodeFromRavenDbClusterAsync(nodeTag, $"https://{node.AwgMeshIp}:8888", cancellationToken);
                 logger.LogInformation("Server node {NodeTag} removed from RavenDB cluster", nodeTag);
             }
             catch (Exception ex) {
@@ -395,10 +380,13 @@ public class ClusterService(
             nodeId, nodeTag, node.Name);
     }
 
-    private async Task RemoveNodeFromRavenDbClusterAsync(string nodeTag, CancellationToken cancellationToken) {
+    private async Task RemoveNodeFromRavenDbClusterAsync(string nodeTag, string nodeAddress,
+        CancellationToken cancellationToken) {
         var topology = await documentStore.Maintenance.Server
             .SendAsync(new GetClusterTopologyOperation(), cancellationToken);
-        if (!topology.Topology.Members.ContainsKey(nodeTag)) {
+        nodeTag = topology.Topology.AllNodes.FirstOrDefault(member =>
+            string.Equals(member.Value.TrimEnd('/'), nodeAddress, StringComparison.OrdinalIgnoreCase)).Key ?? nodeTag;
+        if (!topology.Topology.AllNodes.ContainsKey(nodeTag)) {
             logger.LogInformation("Node {NodeTag} is already absent from RavenDB cluster topology", nodeTag);
             return;
         }
@@ -408,8 +396,13 @@ public class ClusterService(
         var peers = await PeerCertificateTrustService.LoadAsync(cancellationToken);
         var pins = peers.Select(peer => X509Certificate2.CreateFromPem(peer.CertificatePem)).ToArray();
 
-        await ravenDbClusterAdminClient.RemoveNodeFromClusterAsync(nodeTag, certificate, pins,
-            (remote, pin) => RavenDbCertificates.MatchesPin(remote, pin),
-            cancellationToken);
+        try {
+            await ravenDbClusterAdminClient.RemoveNodeFromClusterAsync(nodeTag, certificate, pins,
+                (remote, pin) => RavenDbCertificates.MatchesPin(remote, pin), cancellationToken);
+        }
+        finally {
+            foreach (var pin in pins)
+                pin.Dispose();
+        }
     }
 }

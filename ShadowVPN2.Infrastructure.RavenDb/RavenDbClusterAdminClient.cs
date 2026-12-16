@@ -1,6 +1,7 @@
 using System.Security.Cryptography.X509Certificates;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Conventions;
+using Raven.Client.Exceptions;
 using Raven.Client.Http;
 using Raven.Client.ServerWide.Commands;
 using Raven.Client.ServerWide.Operations;
@@ -27,56 +28,55 @@ public sealed class RavenDbClusterAdminClient(
     public async Task AddNodeToClusterAsync(
         string nodeAddress,
         string nodeTag,
-        IReadOnlySet<string> activeNodeTags,
+        IReadOnlySet<string> activeNodeUrls,
         X509Certificate2 clientCertificate,
         X509Certificate2[] peerCertificates,
         string expectedThumbprint,
         Func<X509Certificate2, X509Certificate2, bool> certificateMatcher,
         CancellationToken cancellationToken = default) {
         var normalizedNodeAddress = nodeAddress.TrimEnd('/');
-        var topology = await documentStore.Maintenance.Server.SendAsync(
-            new GetClusterTopologyOperation(), cancellationToken);
-        var existingNode = topology.Topology.Members.FirstOrDefault(member =>
+        var topology = await GetLeaderTopologyAsync(documentStore, cancellationToken);
+        var existingNode = topology.Topology.AllNodes.FirstOrDefault(member =>
             string.Equals(member.Value.TrimEnd('/'), normalizedNodeAddress, StringComparison.OrdinalIgnoreCase));
-        try {
-            if (!string.IsNullOrEmpty(existingNode.Key) &&
-                !string.Equals(existingNode.Key, nodeTag, StringComparison.Ordinal)) {
-                if (activeNodeTags.Contains(existingNode.Key)) {
-                    throw new InvalidOperationException(
-                        $"RavenDB URL {normalizedNodeAddress} is already assigned to active node {existingNode.Key}; " +
-                        $"refusing to replace it with {nodeTag}");
-                }
+        if (!string.IsNullOrEmpty(existingNode.Key) && existingNode.Key != nodeTag &&
+            activeNodeUrls.Contains(normalizedNodeAddress)) {
+            throw new InvalidOperationException(
+                $"RavenDB URL {normalizedNodeAddress} is already assigned to active node {existingNode.Key}; " +
+                $"refusing to replace it with {nodeTag}");
+        }
 
-                logger.LogWarning("Removing stale RavenDB node {NodeTag} for URL {NodeUrl}", existingNode.Key,
-                    normalizedNodeAddress);
-                await RemoveNodeFromClusterAsync(existingNode.Key, clientCertificate, peerCertificates,
-                    certificateMatcher, cancellationToken);
-            }
+        if (existingNode.Key == nodeTag) {
+            logger.LogInformation("Node {NodeTag} already exists in RavenDB cluster topology", nodeTag);
+            return;
+        }
 
-            if (string.Equals(existingNode.Key, nodeTag, StringComparison.Ordinal)) {
-                logger.LogInformation("Node {NodeTag} already exists in RavenDB cluster topology", nodeTag);
-                return;
-            }
-
-            logger.LogInformation("Adding node {NodeUrl} with tag {NodeTag} to RavenDB cluster", normalizedNodeAddress,
-                nodeTag);
-
-            using var httpClient = CreateAuthenticatedClient(clientCertificate, peerCertificates, certificateMatcher);
-            var ravenUrl = documentStore.Urls.First();
-            var requestUrl =
-                $"{ravenUrl}/admin/cluster/node?url={Uri.EscapeDataString(nodeAddress.TrimEnd('/'))}" +
-                $"&tag={Uri.EscapeDataString(nodeTag)}" +
-                $"&expectedThumbprint={expectedThumbprint}";
-            using var response = await httpClient.PutAsync(requestUrl, null, cancellationToken);
-            if (!response.IsSuccessStatusCode) {
-                var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
-                throw new InvalidOperationException(
-                    $"Failed to add node to cluster: {response.StatusCode} {errorBody}");
+        if (!string.IsNullOrEmpty(existingNode.Key)) {
+            logger.LogWarning("Removing stale RavenDB node {NodeTag} for URL {NodeUrl}", existingNode.Key,
+                normalizedNodeAddress);
+            await RemoveNodeFromClusterAsync(existingNode.Key, clientCertificate, peerCertificates,
+                certificateMatcher, cancellationToken);
+            for (var attempt = 0; attempt < 10; attempt++) {
+                topology = await GetLeaderTopologyAsync(documentStore, cancellationToken);
+                if (!topology.Topology.AllNodes.ContainsKey(existingNode.Key))
+                    break;
+                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
             }
         }
-        finally {
-            foreach (var certificate in peerCertificates)
-                certificate.Dispose();
+
+        logger.LogInformation("Adding node {NodeUrl} with tag {NodeTag} to RavenDB cluster", normalizedNodeAddress,
+            nodeTag);
+
+        using var httpClient = CreateAuthenticatedClient(clientCertificate, peerCertificates, certificateMatcher);
+        var ravenUrl = documentStore.Urls.First();
+        var requestUrl =
+            $"{ravenUrl}/admin/cluster/node?url={Uri.EscapeDataString(nodeAddress.TrimEnd('/'))}" +
+            $"&tag={Uri.EscapeDataString(nodeTag)}" +
+            $"&expectedThumbprint={expectedThumbprint}";
+        using var response = await httpClient.PutAsync(requestUrl, null, cancellationToken);
+        if (!response.IsSuccessStatusCode) {
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new InvalidOperationException(
+                $"Failed to add node to cluster: {response.StatusCode} {errorBody}");
         }
     }
 
@@ -88,11 +88,19 @@ public sealed class RavenDbClusterAdminClient(
             cancellationToken.ThrowIfCancellationRequested();
             var topology = await clusterStore.Maintenance.Server.SendAsync(
                 new GetClusterTopologyOperation(), cancellationToken);
+            if (!string.IsNullOrEmpty(topology.Leader) && topology.NodeTag != topology.Leader &&
+                topology.Topology.Members.TryGetValue(topology.Leader, out var leaderUrl)) {
+                using var leaderStore = CreateLeaderStore(clusterStore, leaderUrl);
+                topology = await leaderStore.Maintenance.Server.SendAsync(
+                    new GetClusterTopologyOperation(), cancellationToken);
+            }
+
             var member = topology.Topology.Members.FirstOrDefault(candidate =>
                 string.Equals(candidate.Value.TrimEnd('/'), normalizedNodeAddress,
                     StringComparison.OrdinalIgnoreCase));
             if (!string.IsNullOrEmpty(member.Key) &&
-                topology.Status.TryGetValue(member.Key, out var status) && status.Connected)
+                (member.Key == topology.NodeTag ||
+                 (topology.Status.TryGetValue(member.Key, out var status) && status.Connected)))
                 return member.Key;
 
             logger.LogInformation("Waiting for RavenDB cluster membership for node at {NodeUrl}",
@@ -101,18 +109,29 @@ public sealed class RavenDbClusterAdminClient(
         }
     }
 
-    public async Task AddDatabaseNodeAsync(string databaseName, string nodeTag,
+    public async Task AddDatabaseNodeAsync(IDocumentStore targetStore, string databaseName, string nodeTag,
         CancellationToken cancellationToken = default) {
-        var record = await documentStore.Maintenance.Server.SendAsync(
-            new GetDatabaseRecordOperation(databaseName), cancellationToken);
-        if (record?.Topology.Members.Contains(nodeTag) == true) {
-            logger.LogInformation("Node {NodeTag} is already in database {DatabaseName} topology", nodeTag,
-                databaseName);
-            return;
+        for (var attempt = 0;; attempt++) {
+            var record = await targetStore.Maintenance.Server.SendAsync(
+                new GetDatabaseRecordOperation(databaseName), cancellationToken);
+            if (record?.Topology.RelevantFor(nodeTag) == true) {
+                logger.LogInformation("Node {NodeTag} is already in database {DatabaseName} topology", nodeTag,
+                    databaseName);
+                return;
+            }
+
+            try {
+                await targetStore.Maintenance.Server.SendAsync(new AddDatabaseNodeOperation(databaseName, nodeTag),
+                    cancellationToken);
+                break;
+            }
+            catch (RavenException ex) when (attempt < 9 &&
+                                            ex.ToString().Contains("is not part of the cluster",
+                                                StringComparison.Ordinal)) {
+                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
+            }
         }
 
-        await documentStore.Maintenance.Server.SendAsync(
-            new AddDatabaseNodeOperation(databaseName, nodeTag), cancellationToken);
         logger.LogInformation("Added node {NodeTag} to database {DatabaseName} topology", nodeTag, databaseName);
     }
 
@@ -132,24 +151,42 @@ public sealed class RavenDbClusterAdminClient(
         CancellationToken cancellationToken = default) {
         logger.LogInformation("Removing node {NodeTag} from RavenDB cluster topology", nodeTag);
 
-        try {
-            using var httpClient = CreateAuthenticatedClient(clientCertificate, peerCertificates, certificateMatcher);
-            var ravenUrl = documentStore.Urls.First();
-            var requestUrl = $"{ravenUrl}/admin/cluster/node?nodeTag={Uri.EscapeDataString(nodeTag)}";
+        using var httpClient = CreateAuthenticatedClient(clientCertificate, peerCertificates, certificateMatcher);
+        var ravenUrl = documentStore.Urls.First();
+        var requestUrl = $"{ravenUrl}/admin/cluster/node?nodeTag={Uri.EscapeDataString(nodeTag)}";
 
-            using var response = await httpClient.DeleteAsync(requestUrl, cancellationToken);
-            if (!response.IsSuccessStatusCode) {
-                var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
-                throw new InvalidOperationException(
-                    $"Failed to remove node from cluster: {response.StatusCode} {errorBody}");
+        using var response = await httpClient.DeleteAsync(requestUrl, cancellationToken);
+        if (!response.IsSuccessStatusCode) {
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            throw new InvalidOperationException(
+                $"Failed to remove node from cluster: {response.StatusCode} {errorBody}");
+        }
+
+        logger.LogInformation("Successfully removed node {NodeTag} from RavenDB cluster", nodeTag);
+    }
+
+    private static async Task<ClusterTopologyResponse> GetLeaderTopologyAsync(
+        IDocumentStore store, CancellationToken cancellationToken) {
+        var topology = await store.Maintenance.Server.SendAsync(
+            new GetClusterTopologyOperation(), cancellationToken);
+        if (string.IsNullOrEmpty(topology.Leader) || topology.NodeTag == topology.Leader ||
+            !topology.Topology.Members.TryGetValue(topology.Leader, out var leaderUrl))
+            return topology;
+
+        using var leaderStore = CreateLeaderStore(store, leaderUrl);
+        return await leaderStore.Maintenance.Server.SendAsync(
+            new GetClusterTopologyOperation(), cancellationToken);
+    }
+
+    private static IDocumentStore CreateLeaderStore(IDocumentStore store, string leaderUrl) {
+        return new DocumentStore {
+            Urls = [leaderUrl], Certificate = store.Certificate,
+            Conventions = new DocumentConventions {
+                DisableTopologyUpdates = true, DisableTopologyCache = true, DisposeCertificate = false,
+                CreateHttpClient = store.Conventions.CreateHttpClient,
+                HttpClientType = store.Conventions.HttpClientType
             }
-
-            logger.LogInformation("Successfully removed node {NodeTag} from RavenDB cluster", nodeTag);
-        }
-        finally {
-            foreach (var cert in peerCertificates)
-                cert.Dispose();
-        }
+        }.Initialize();
     }
 
     private static HttpClient CreateAuthenticatedClient(

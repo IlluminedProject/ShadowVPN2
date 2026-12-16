@@ -46,7 +46,7 @@ public static class FirstLaunchExperienceHelpers {
         localConfiguration.Save();
     }
 
-    public static async Task<(JoinToken Token, ClusterJoinResponse Response, string ConnectedTo)>
+    public static async Task<(JoinToken Token, ClusterJoinResponse Response, string ConnectedTo, string PeerMeshIp)>
         InitializeFromJoinToken(string joinToken, MeshService meshService, IServiceProvider services) {
         var tokenJson = Encoding.UTF8.GetString(Convert.FromBase64String(joinToken));
         var token = JsonSerializer.Deserialize<JoinToken>(tokenJson, DataUtils.DefaultSerializerOptions)
@@ -82,8 +82,8 @@ public static class FirstLaunchExperienceHelpers {
                 certificate.ExportCertificatePem());
             await BootstrapSingBox(response.NodeNumber, response.AwgSettings, response.AwgPeers,
                 token.Seeds.Select(seed => seed.Address), awgPrivateKey, response.MeshListenerOnly, meshService);
-            await ConnectToAnyPeer(response);
-            return (token, response, seedAddress);
+            var peerMeshIp = await ConnectToAnyPeer(response);
+            return (token, response, seedAddress, peerMeshIp);
         }
         catch {
             services.GetRequiredService<JoinStartupState>().Clear();
@@ -131,31 +131,29 @@ public static class FirstLaunchExperienceHelpers {
     }
 
     public static async Task CompleteJoinAsync(JoinToken token, ClusterJoinResponse response,
-        string connectedTo, IDocumentStore documentStore, IServiceProvider services) {
+        string connectedTo, string peerMeshIp, IDocumentStore documentStore, IServiceProvider services) {
         var seed = token.Seeds.Single(candidate => candidate.Address.ToString() == connectedTo);
         using var httpClient = CreateHttpClient(seed);
         await FinishJoin(token, connectedTo, httpClient);
 
-        var clusterStore = new DocumentStore {
-            Urls = [$"https://{connectedTo}"],
-            Certificate = documentStore.Certificate,
-            Conventions = new DocumentConventions {
-                DisableTopologyUpdates = true,
-                DisableTopologyCache = true,
-                DisposeCertificate = false,
-                CreateHttpClient = documentStore.Conventions.CreateHttpClient,
-                HttpClientType = documentStore.Conventions.HttpClientType
-            }
+        using var clusterStore = new DocumentStore();
+        clusterStore.Urls = [$"https://{peerMeshIp}:8888"];
+        clusterStore.Certificate = documentStore.Certificate;
+        clusterStore.Conventions = new DocumentConventions {
+            DisableTopologyUpdates = true,
+            DisableTopologyCache = true,
+            DisposeCertificate = false,
+            CreateHttpClient = documentStore.Conventions.CreateHttpClient,
+            HttpClientType = documentStore.Conventions.HttpClientType
         };
         clusterStore.Initialize();
         var adminClient = services.GetRequiredService<RavenDbClusterAdminClient>();
         var nodeAddress = $"https://100.64.0.{token.NodeNumber + 10}:8888";
         _logger.Information("Waiting for cluster membership");
         var nodeTag = await adminClient.WaitForClusterMembershipAsync(clusterStore, nodeAddress);
-        clusterStore.Dispose();
         _logger.Information("RavenDB assigned node tag {NodeTag}", nodeTag);
         _logger.Information("Adding database node");
-        await adminClient.AddDatabaseNodeAsync(documentStore.Database, nodeTag);
+        await adminClient.AddDatabaseNodeAsync(clusterStore, documentStore.Database, nodeTag);
         await WaitRavenDbReplication(documentStore, nodeTag);
 
         var state = services.GetRequiredService<JoinStartupState>();
@@ -228,7 +226,7 @@ public static class FirstLaunchExperienceHelpers {
     }
 
 
-    private static async Task ConnectToAnyPeer(ClusterJoinResponse response) {
+    private static async Task<string> ConnectToAnyPeer(ClusterJoinResponse response) {
         _logger.Information("Waiting for connectivity to cluster nodes...");
 
         // Try to connect to at least one peer's RavenDB port
@@ -249,7 +247,7 @@ public static class FirstLaunchExperienceHelpers {
                         await tcpClient.ConnectAsync(peer.MeshIp, port, attemptCts.Token);
                         _logger.Information("Connectivity verified to peer {PeerIp}:{Port} ({PublicAddress})",
                             peer.MeshIp, port, peer.PublicAddress);
-                        return;
+                        return peer.MeshIp;
                     }
                     catch (SocketException ex) {
                         _logger.Warning(ex,
