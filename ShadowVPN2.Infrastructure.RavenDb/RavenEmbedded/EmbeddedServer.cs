@@ -61,7 +61,7 @@ public sealed class EmbeddedServer : IDisposable {
         }
 
         return await server.Value.WithCancellation(token)
-            .Then(server => Task.FromResult(server.ServerProcess.Id)).ConfigureAwait(false);
+            .Then(server => Task.FromResult(server.ServerProcess.Id));
     }
 
     public async Task RestartServerAsync() {
@@ -72,7 +72,7 @@ public sealed class EmbeddedServer : IDisposable {
         }
 
         try {
-            var (_, serverProcess) = await existingServerTask.Value.ConfigureAwait(false);
+            var (_, serverProcess) = await existingServerTask.Value;
             ShutdownServerProcess(serverProcess);
         }
         catch {
@@ -84,7 +84,7 @@ public sealed class EmbeddedServer : IDisposable {
                 $"The server changed while restarting it. Are you calling {nameof(RestartServerAsync)}() concurrently?");
         }
 
-        await StartServerInternalAsync().ConfigureAwait(false);
+        await StartServerInternalAsync();
     }
 
     public void StartServer(ServerOptions? options = null) {
@@ -134,7 +134,7 @@ public sealed class EmbeddedServer : IDisposable {
                 $"Cannot call {nameof(StopServerAsync)}() before calling {nameof(StartServer)}()");
         }
 
-        var (_, serverProcess) = await existingServerTask.Value.ConfigureAwait(false);
+        var (_, serverProcess) = await existingServerTask.Value;
 
         if (forceServerKillToken.CanBeCanceled)
             forceServerKillToken.Register(() => KillServerProcess(serverProcess));
@@ -185,7 +185,7 @@ public sealed class EmbeddedServer : IDisposable {
         token.ThrowIfCancellationRequested();
 
         var lazy = new Lazy<Task<IDocumentStore>>(async () => {
-            var serverUrl = await GetServerUriAsync(token).ConfigureAwait(false);
+            var serverUrl = await GetServerUriAsync(token);
             serverUrl = options.LocalServerUrl ?? serverUrl;
             var store = new DocumentStore {
                 Urls = new[] { serverUrl.AbsoluteUri },
@@ -201,17 +201,16 @@ public sealed class EmbeddedServer : IDisposable {
             store.Initialize();
 
             if (!options.SkipCreatingDatabase)
-                await TryCreateDatabase(options, store, token).ConfigureAwait(false);
+                await TryCreateDatabase(options, store, token);
 
             return store;
         });
 
-        return await _documentStores.GetOrAdd(databaseName, lazy).Value.WithCancellation(token)
-            .ConfigureAwait(false);
+        return await _documentStores.GetOrAdd(databaseName, lazy).Value.WithCancellation(token);
     }
 
     public async Task BootstrapClusterAsync(string nodeTag, CancellationToken token = default) {
-        await GetServerUriAsync(token).ConfigureAwait(false);
+        await GetServerUriAsync(token);
         var serverUrl = new Uri("https://127.0.0.1:8888");
         var handler = new HttpClientHandler {
             ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
@@ -225,15 +224,14 @@ public sealed class EmbeddedServer : IDisposable {
             Timeout = TimeSpan.FromSeconds(10)
         };
         using var response = await client.PostAsync(
-                $"admin/cluster/bootstrap?tag={Uri.EscapeDataString(nodeTag)}", null, token)
-            .ConfigureAwait(false);
+            $"admin/cluster/bootstrap?tag={Uri.EscapeDataString(nodeTag)}", null, token);
         response.EnsureSuccessStatusCode();
     }
 
 
     private async Task TryCreateDatabase(DatabaseOptions options, IDocumentStore store, CancellationToken token) {
         try {
-            await store.Maintenance.SendAsync(new GetStatisticsOperation(), token).ConfigureAwait(false);
+            await store.Maintenance.SendAsync(new GetStatisticsOperation(), token);
             return;
         }
         catch (DatabaseDoesNotExistException) {
@@ -241,8 +239,7 @@ public sealed class EmbeddedServer : IDisposable {
         }
 
         try {
-            await store.Maintenance.Server.SendAsync(new CreateDatabaseOperation(options.DatabaseRecord), token)
-                .ConfigureAwait(false);
+            await store.Maintenance.Server.SendAsync(new CreateDatabaseOperation(options.DatabaseRecord), token);
         }
         catch (ConcurrencyException) {
             // Expected behaviour when the database is already exists
@@ -260,7 +257,7 @@ public sealed class EmbeddedServer : IDisposable {
         }
 
         return await server.Value.WithCancellation(token)
-            .Then(server => Task.FromResult(server.ServerUrl)).ConfigureAwait(false);
+            .Then(server => Task.FromResult(server.ServerUrl));
     }
 
     private void ShutdownServerProcess(Process process) {
@@ -380,8 +377,7 @@ public sealed class EmbeddedServer : IDisposable {
         process.BeginOutputReadLine();
 
         var timeoutTask = Task.Delay(_serverOptions.MaxServerStartupTimeDuration);
-        var firstCompletedTask = await Task.WhenAny(stdoutTcs.Task, stderrTcs.Task, timeoutTask)
-            .ConfigureAwait(false);
+        var firstCompletedTask = await Task.WhenAny(stdoutTcs.Task, stderrTcs.Task, timeoutTask);
         if (firstCompletedTask == stdoutTcs.Task) {
             var (url, _) = stdoutTcs.Task.Result;
             return (new Uri(url), process);
@@ -391,7 +387,7 @@ public sealed class EmbeddedServer : IDisposable {
         string stderrString;
         if (firstCompletedTask == stderrTcs.Task) {
             stderrString = stderrTcs.Task.Result;
-            await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(5)), stdoutTcs.Task).ConfigureAwait(false);
+            await Task.WhenAny(Task.Delay(TimeSpan.FromSeconds(5)), stdoutTcs.Task);
         }
         else {
             stderrString = stderrBuilder.ToString();

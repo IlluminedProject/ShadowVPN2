@@ -48,8 +48,8 @@ public class SingBoxRuntimeClientTests : IDisposable {
     private async Task AcceptLoopAsync() {
         while (_listener.IsListening) {
             try {
-                var context = await _listener.GetContextAsync().ConfigureAwait(false);
-                await HandleAsync(context).ConfigureAwait(false);
+                var context = await _listener.GetContextAsync();
+                await HandleAsync(context);
             }
             catch (Exception) when (!_listener.IsListening) {
                 return;
@@ -65,12 +65,11 @@ public class SingBoxRuntimeClientTests : IDisposable {
             }
             else {
                 using var reader = new StreamReader(context.Request.InputStream);
-                var body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                var body = await reader.ReadToEndAsync();
                 requests.Add((context.Request.HttpMethod, context.Request.Url!.AbsolutePath,
                     context.Request.ContentType ?? string.Empty, body));
                 if (context.Request.Url.AbsolutePath.EndsWith("/users", StringComparison.Ordinal)) {
-                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body))
-                        .ConfigureAwait(false);
+                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body));
                 }
                 else
                     context.Response.StatusCode = responseStatus;

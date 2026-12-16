@@ -60,14 +60,14 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
         Exception? stopError = null;
         var ownsDisposal = false;
 
-        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        await _gate.WaitAsync(CancellationToken.None);
         try {
             if (!_disposed) {
                 ownsDisposal = true;
                 _disposed = true;
                 _supervisorCancellation.Cancel();
                 try {
-                    await StopCoreAsync().ConfigureAwait(false);
+                    await StopCoreAsync();
                 }
                 catch (Exception exception) {
                     stopError = exception;
@@ -80,7 +80,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
             _gate.Release();
         }
 
-        await supervisorTask.ConfigureAwait(false);
+        await supervisorTask;
         if (ownsDisposal) _supervisorCancellation.Dispose();
         if (stopError != null) throw stopError;
     }
@@ -120,15 +120,15 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
     public async Task ApplyConfigAsync(SingBoxConfig config, CancellationToken ct = default) {
         ArgumentNullException.ThrowIfNull(config);
         var configJson = JsonSerializer.Serialize(config, SingBoxService.SerializerOptions);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        await _gate.WaitAsync(ct);
         try {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _supervisorTask ??= SuperviseAsync();
 
             if (_lastSuccessfulJson == configJson) {
                 if (!IsRunning) {
-                    await WriteActiveConfigAsync(configJson, ct).ConfigureAwait(false);
-                    await StartCoreAsync(ct).ConfigureAwait(false);
+                    await WriteActiveConfigAsync(configJson, ct);
+                    await StartCoreAsync(ct);
                 }
 
                 return;
@@ -136,17 +136,17 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
 
             _configDirectory.CreateDirectory();
             try {
-                await _candidatePath.WriteAllTextAsync(configJson, ct).ConfigureAwait(false);
-                await CheckConfigCoreAsync(_candidatePath, ct).ConfigureAwait(false);
+                await _candidatePath.WriteAllTextAsync(configJson, ct);
+                await CheckConfigCoreAsync(_candidatePath, ct);
                 ct.ThrowIfCancellationRequested();
-                await StopCoreAsync().ConfigureAwait(false);
+                await StopCoreAsync();
 
                 try {
                     _candidatePath.Move(_configPath, true);
-                    await StartCoreAsync(ct).ConfigureAwait(false);
+                    await StartCoreAsync(ct);
                 }
                 catch {
-                    await RollBackCoreAsync().ConfigureAwait(false);
+                    await RollBackCoreAsync();
                     throw;
                 }
 
@@ -170,13 +170,13 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
     }
 
     public async Task StopAsync(CancellationToken ct = default) {
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        await _gate.WaitAsync(ct);
         try {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _lastSuccessfulJson = null;
             _appliedConfig = null;
             _appliedJson = null;
-            await StopCoreAsync().ConfigureAwait(false);
+            await StopCoreAsync();
         }
         finally {
             _gate.Release();
@@ -186,14 +186,13 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
     private async Task SuperviseAsync() {
         while (true) {
             try {
-                await Task.Delay(SupervisionInterval, _supervisorCancellation.Token).ConfigureAwait(false);
-                await _gate.WaitAsync(_supervisorCancellation.Token).ConfigureAwait(false);
+                await Task.Delay(SupervisionInterval, _supervisorCancellation.Token);
+                await _gate.WaitAsync(_supervisorCancellation.Token);
                 try {
                     if (_disposed) return;
                     if (_lastSuccessfulJson != null && !IsRunning) {
-                        await WriteActiveConfigAsync(_lastSuccessfulJson, _supervisorCancellation.Token)
-                            .ConfigureAwait(false);
-                        await StartCoreAsync(_supervisorCancellation.Token).ConfigureAwait(false);
+                        await WriteActiveConfigAsync(_lastSuccessfulJson, _supervisorCancellation.Token);
+                        await StartCoreAsync(_supervisorCancellation.Token);
                     }
                 }
                 finally {
@@ -217,8 +216,8 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
                 return;
             }
 
-            await WriteActiveConfigAsync(_lastSuccessfulJson, CancellationToken.None).ConfigureAwait(false);
-            await StartCoreAsync(CancellationToken.None).ConfigureAwait(false);
+            await WriteActiveConfigAsync(_lastSuccessfulJson, CancellationToken.None);
+            await StartCoreAsync(CancellationToken.None);
         }
         catch (Exception exception) {
             _logger.LogError(exception, "Failed to restore the last successful sing-box configuration {ConfigPath}",
@@ -228,7 +227,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
 
     private async Task WriteActiveConfigAsync(string configJson, CancellationToken ct) {
         _configDirectory.CreateDirectory();
-        await _configPath.WriteAllTextAsync(configJson, ct).ConfigureAwait(false);
+        await _configPath.WriteAllTextAsync(configJson, ct);
     }
 
     private async Task CheckConfigCoreAsync(AbsolutePath configPath, CancellationToken ct) {
@@ -242,10 +241,10 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
             started = true;
             var stdout = checkProcess.StandardOutput.ReadToEndAsync(timeout.Token);
             var stderr = checkProcess.StandardError.ReadToEndAsync(timeout.Token);
-            await Task.WhenAll(stdout, stderr, checkProcess.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
+            await Task.WhenAll(stdout, stderr, checkProcess.WaitForExitAsync(timeout.Token));
             if (checkProcess.ExitCode != 0) {
                 throw new InvalidOperationException(
-                    $"sing-box config validation failed: {await stderr.ConfigureAwait(false)} {await stdout.ConfigureAwait(false)}");
+                    $"sing-box config validation failed: {await stderr} {await stdout}");
             }
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
@@ -260,7 +259,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
                     // Validation exited while cancellation requested termination.
                 }
 
-                await checkProcess.WaitForExitAsync().ConfigureAwait(false);
+                await checkProcess.WaitForExitAsync();
             }
         }
     }
@@ -271,7 +270,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
         if (!_configPath.ExistsFile())
             throw new FileNotFoundException("Sing-box configuration not found", _configPath.Value);
 
-        await StopCoreAsync().ConfigureAwait(false);
+        await StopCoreAsync();
         var process = new Process {
             StartInfo = CreateStartInfo("run", _configPath),
             EnableRaisingEvents = true
@@ -309,12 +308,12 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
             startup.CancelAfter(StartupWindow);
             try {
-                await _processExitTask.WaitAsync(startup.Token).ConfigureAwait(false);
+                await _processExitTask.WaitAsync(startup.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
                 if (!process.HasExited) {
                     _processStarted?.Invoke();
-                    if (_processStartedAsync != null) await _processStartedAsync(ct).ConfigureAwait(false);
+                    if (_processStartedAsync != null) await _processStartedAsync(ct);
                     return;
                 }
             }
@@ -325,7 +324,7 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
         catch {
             try {
                 if (ReferenceEquals(Volatile.Read(ref _process), process))
-                    await StopCoreAsync().ConfigureAwait(false);
+                    await StopCoreAsync();
                 else
                     process.Dispose();
             }
@@ -368,10 +367,10 @@ public sealed class SingBoxProcessHandle : IAsyncDisposable {
                     // The process exited between checking its state and requesting termination.
                 }
 
-                await process.WaitForExitAsync().ConfigureAwait(false);
+                await process.WaitForExitAsync();
             }
 
-            await exitTask.ConfigureAwait(false);
+            await exitTask;
         }
         finally {
             process.Dispose();
