@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.SingBox;
@@ -123,6 +124,48 @@ public class SingBoxRuntimeClientTests : IDisposable {
         var route = Assert.Single(requests, request => request.Path == "/runtime/route").Body;
         Assert.Contains("\"action\":\"sniff\"", route);
         Assert.Contains("\"final\":\"router-block\"", route);
+    }
+
+    [Fact]
+    public async Task RuntimeExitMethods_SendTypedPayloadsAndEscapedTags() {
+        using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
+            NullLogger<SingBoxRuntimeClient>.Instance);
+        var outbound = new MasqueOutboundConfig { Tag = "router-exit/a", Server = "192.0.2.1", ServerPort = 443,
+            PrivateKey = "private", PublicKey = "public", Tls = new ClientTlsConfig { Enabled = true, ServerName = "sni.test" } };
+        var endpoint = new WireGuardEndpointConfig { Tag = "router-exit/wg", System = false,
+            Address = ["172.16.0.2/32"], PrivateKey = "key", Peers = [] };
+        await client.PutOutboundAsync(outbound, CancellationToken.None);
+        await client.DeleteOutboundAsync(outbound.Tag, CancellationToken.None);
+        await client.PutEndpointAsync(endpoint, CancellationToken.None);
+        await client.DeleteEndpointAsync(endpoint.Tag, CancellationToken.None);
+
+        var outboundPut = Assert.Single(requests, request => request.Method == "PUT" &&
+            request.Path == "/runtime/outbounds/router-exit%2Fa");
+        using (var json = JsonDocument.Parse(outboundPut.Body)) {
+            Assert.Equal("masque", json.RootElement.GetProperty("type").GetString());
+            Assert.Equal("sni.test", json.RootElement.GetProperty("tls").GetProperty("server_name").GetString());
+        }
+        Assert.StartsWith("application/json", outboundPut.ContentType, StringComparison.Ordinal);
+        Assert.Contains(requests, request => request.Method == "DELETE" &&
+            request.Path == "/runtime/outbounds/router-exit%2Fa");
+
+        var endpointPut = Assert.Single(requests, request => request.Method == "PUT" &&
+            request.Path == "/runtime/endpoints/router-exit%2Fwg");
+        using (var json = JsonDocument.Parse(endpointPut.Body))
+            Assert.Equal("wireguard", json.RootElement.GetProperty("type").GetString());
+        Assert.Contains(requests, request => request.Method == "DELETE" &&
+            request.Path == "/runtime/endpoints/router-exit%2Fwg");
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(409)]
+    public async Task RuntimeExitApiErrors_Throw(int status) {
+        responseStatus = status;
+        using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
+            NullLogger<SingBoxRuntimeClient>.Instance);
+        await Assert.ThrowsAsync<SingBoxRuntimeClient.SingBoxRuntimeException>(() =>
+            client.PutOutboundAsync(new DirectOutboundConfig { Tag = "router-exit-test" }, CancellationToken.None));
     }
 
     [Theory]

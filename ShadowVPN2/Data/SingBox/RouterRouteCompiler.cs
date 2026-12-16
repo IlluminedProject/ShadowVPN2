@@ -11,6 +11,11 @@ public sealed class RouterRouteCompiler {
     public const string BlockTag = "router-block";
     public const string RelayInboundTag = "router-relay-in";
     public const string ProbeInboundTag = "router-probe-in";
+    public const string RuntimeExitTagPrefix = "router-exit-";
+
+    internal static bool IsRuntimeExitTag(string tag) {
+        return tag.StartsWith(RuntimeExitTagPrefix, StringComparison.Ordinal);
+    }
 
     public RouterCompilation Compile(RouterConfiguration router, Guid localNodeId,
         IReadOnlyList<EntityClusterNode> nodes, IReadOnlyDictionary<Guid, EntityWarpAccount> warpAccounts,
@@ -78,13 +83,12 @@ public sealed class RouterRouteCompiler {
             .Distinct()
             .Order(StringComparer.Ordinal)
             .ToList();
-        var probeInbound = probeTags.Count == 0
-            ? null
-            : new SocksInboundConfig {
-                Tag = ProbeInboundTag, Listen = "127.0.0.1", ListenPort = probePort,
-                Users = probeTags.Select(tag => new SocksUserConfig { Username = tag, Password = processSecret })
-                    .ToList()
-            };
+        var probeInbound = new SocksInboundConfig {
+            Tag = ProbeInboundTag, Listen = "127.0.0.1", ListenPort = probePort,
+            Users = [new SocksUserConfig { Username = "router-probe-sentinel", Password = processSecret }]
+        };
+        probeInbound.Users.AddRange(probeTags.Select(tag =>
+            new SocksUserConfig { Username = tag, Password = processSecret }));
         foreach (var tag in probeTags) {
             rules.Add(new SingBoxRouteRule {
                 Inbound = [ProbeInboundTag], AuthUser = [tag], Action = "route", Outbound = tag
@@ -113,7 +117,7 @@ public sealed class RouterRouteCompiler {
         });
 
         return new RouterCompilation(outbounds, endpoints, rules,
-            probeInbound == null ? [relayInbound] : [relayInbound, probeInbound], runtimeSelectors, selectors,
+            [relayInbound, probeInbound], runtimeSelectors, selectors,
             exitTags, ruleSets, defaultTag);
 
         string AddDirect(string tag, LocalDirectExitTarget target) {
@@ -129,7 +133,7 @@ public sealed class RouterRouteCompiler {
 
         string AddExit(RouterExit exit) {
             string tag;
-            if (exit.Target is LocalDirectExitTarget direct) tag = AddDirect($"router-exit-{exit.Id:N}", direct);
+            if (exit.Target is LocalDirectExitTarget direct) tag = AddDirect($"{RuntimeExitTagPrefix}{exit.Id:N}", direct);
             else if (exit.Target is LocalWarpExitTarget localWarp) tag = AddLocalWarp(exit, localWarp);
             else if (exit.Target is NodeExitTarget target && nodeById.TryGetValue(target.NodeId, out var node)) {
                 tag = node.NodeId == localNodeId
@@ -145,7 +149,8 @@ public sealed class RouterRouteCompiler {
         }
 
         string AddRemoteRelay(RouterExit exit, EntityClusterNode node, string username) {
-            var tag = $"router-exit-{exit.Id:N}";
+            var tag = $"{RuntimeExitTagPrefix}{exit.Id:N}";
+
             var bindInterface = localInterface ?? interfaceForAddress(localNode.AwgMeshIp);
             if (string.IsNullOrWhiteSpace(bindInterface))
                 throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
@@ -161,7 +166,8 @@ public sealed class RouterRouteCompiler {
         }
 
         string AddLocalWarp(RouterExit exit, LocalWarpExitTarget target) {
-            var tag = $"router-exit-{exit.Id:N}";
+            var tag = $"{RuntimeExitTagPrefix}{exit.Id:N}";
+
             if (exitTags.TryGetValue(exit.Id, out var existingTag)) return existingTag;
 
             var slotTags = new List<string>();

@@ -182,6 +182,7 @@ public class SingBoxService(
             }
 
             var appliedEndpoints = applied.Endpoints.ToDictionary(endpoint => endpoint.Tag, endpoint => endpoint);
+
             foreach (var endpoint in candidate.Endpoints) {
                 if (endpoint is not WireGuardEndpointConfig wireGuard ||
                     appliedEndpoints.GetValueOrDefault(endpoint.Tag) is not WireGuardEndpointConfig previousWireGuard)

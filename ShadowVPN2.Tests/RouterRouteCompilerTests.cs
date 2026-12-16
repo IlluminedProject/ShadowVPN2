@@ -128,6 +128,9 @@ public sealed class RouterRouteCompilerTests {
         enabled.Rules[0].Inbound.Should().Contain(RouterRouteCompiler.RelayInboundTag);
         enabled.Rules.Should().Contain(rule => rule.Inbound != null &&
                                                rule.Inbound.Contains(RouterRouteCompiler.ProbeInboundTag));
+        enabled.Inbounds.OfType<SocksInboundConfig>()
+            .Single(inbound => inbound.Tag == RouterRouteCompiler.ProbeInboundTag).Users
+            .Should().ContainSingle(user => user.Username == "router-probe-sentinel" && user.Password == "process-secret");
         var sniffIndex = enabled.Rules.Select(rule => rule.Action).ToList().IndexOf("sniff");
         sniffIndex.Should().BeGreaterThan(0);
         enabled.Rules[sniffIndex + 1].Action.Should().Be("route");
@@ -181,7 +184,7 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
-    public async Task Local_default_without_rules_omits_unused_local_direct_exit_and_probe_inbound() {
+    public async Task Local_default_without_rules_keeps_probe_inbound_but_omits_unused_local_direct_exit() {
         var (local, remote) = CreateNodes();
         var exitId = Guid.NewGuid();
         var router = new RouterConfiguration {
@@ -204,7 +207,9 @@ public sealed class RouterRouteCompilerTests {
             .Contain(outbound => outbound.RoutingMark == 77);
 
         var compiledB = Compile(router, remote, local);
-        compiledB.Inbounds.Should().ContainSingle().Which.Tag.Should().Be(RouterRouteCompiler.RelayInboundTag);
+        compiledB.Inbounds.OfType<SocksInboundConfig>().Should()
+            .ContainSingle(inbound => inbound.Tag == RouterRouteCompiler.ProbeInboundTag);
+        compiledB.Inbounds.Should().HaveCount(2);
         compiledB.Outbounds.OfType<DirectOutboundConfig>().Should()
             .NotContain(outbound => outbound.RoutingMark == 77);
         compiledB.Final.Should().Be(RouterRouteCompiler.LocalTag);
@@ -379,6 +384,9 @@ public sealed class RouterRouteCompilerTests {
         compiled.Inbounds.OfType<SocksInboundConfig>()
             .Single(inbound => inbound.Tag == RouterRouteCompiler.ProbeInboundTag).Users
             .Should().Contain(user => user.Username == exitTag);
+        compiled.Inbounds.OfType<SocksInboundConfig>()
+            .Single(inbound => inbound.Tag == RouterRouteCompiler.ProbeInboundTag).Users
+            .Should().Contain(user => user.Username == "router-probe-sentinel" && user.Password == "process-secret");
 
         using var document = JsonDocument.Parse(JsonSerializer.Serialize<OutboundConfig>(urlTest,
             SingBoxService.SerializerOptions));
@@ -551,12 +559,21 @@ public sealed class RouterRouteCompilerTests {
 
     private static async Task CheckConfigAsync(RouterCompilation compiled, bool enabled) {
         var baseRules = enabled
-            ? compiled.Rules.TakeWhile(rule => rule.Action != "sniff").ToList()
+            ? [new SingBoxRouteRule {
+                Inbound = [RouterRouteCompiler.RelayInboundTag], Action = "route",
+                Outbound = RouterRouteCompiler.LocalTag
+            }]
             : compiled.Rules.ToList();
         compiled.Outbounds.Should().NotContain(outbound => outbound is SelectorOutboundConfig);
-        var config = new SingBoxConfig {
-            Inbounds = compiled.Inbounds.ToList(), Outbounds = compiled.Outbounds.ToList(),
-            Endpoints = compiled.Endpoints.ToList(),
+        var baseOutbounds = enabled
+            ? compiled.Outbounds.Where(outbound => outbound.Tag is "direct" or RouterRouteCompiler.LocalTag or RouterRouteCompiler.BlockTag).ToList()
+            : compiled.Outbounds.ToList();
+        var baseEndpoints = enabled
+            ? compiled.Endpoints.Where(endpoint => !endpoint.Tag.StartsWith("router-exit-", StringComparison.Ordinal)).ToList()
+            : compiled.Endpoints.ToList();
+        var baseConfig = new SingBoxConfig {
+            Inbounds = compiled.Inbounds.ToList(), Outbounds = baseOutbounds,
+            Endpoints = baseEndpoints,
             Route = new SingBoxRouteConfig {
                 Rules = baseRules,
                 RuleSet = [],
@@ -568,26 +585,39 @@ public sealed class RouterRouteCompilerTests {
                 }
             }
         };
-        if (!enabled) config.Outbounds.Add(new DirectOutboundConfig { Tag = "direct" });
+        if (!enabled) baseConfig.Outbounds.Add(new DirectOutboundConfig { Tag = "direct" });
+        var fullConfig = new SingBoxConfig {
+            Inbounds = compiled.Inbounds.ToList(), Outbounds = [.. compiled.Outbounds, .. compiled.Selectors],
+            Endpoints = compiled.Endpoints.ToList(),
+            Route = new SingBoxRouteConfig {
+                Rules = compiled.Rules.ToList(), RuleSet = [], Final = compiled.Final
+            },
+            Experimental = baseConfig.Experimental
+        };
         var tempDirectory = Path.Combine(Path.GetTempPath(), "shadowvpn-router-check-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDirectory);
         try {
-            await File.WriteAllTextAsync(Path.Combine(tempDirectory, "config.json"),
-                JsonSerializer.Serialize(config, SingBoxService.SerializerOptions));
-            using var process = Process.Start(new ProcessStartInfo("docker") {
-                ArgumentList = {
-                    "run", "--rm", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "-v", $"{tempDirectory}:/config",
-                    "--entrypoint", "/usr/local/bin/sing-box",
-                    "shadowvpn2-router-smoke:local", "check", "-c", "/config/config.json"
-                },
-                RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
-            })!;
-            var stdout = await process.StandardOutput.ReadToEndAsync();
-            var stderr = await process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
-            process.ExitCode.Should().Be(0, $"{stdout}{stderr}");
+            await CheckOneAsync(baseConfig, tempDirectory, "base-config.json");
+            if (enabled) await CheckOneAsync(fullConfig, tempDirectory, "full-config.json");
         }
         finally { Directory.Delete(tempDirectory, true); }
+    }
+
+    private static async Task CheckOneAsync(SingBoxConfig config, string directory, string fileName) {
+        var path = Path.Combine(directory, fileName);
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(config, SingBoxService.SerializerOptions));
+        using var process = Process.Start(new ProcessStartInfo("docker") {
+            ArgumentList = {
+                "run", "--rm", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "-v", $"{directory}:/config",
+                "--entrypoint", "/usr/local/bin/sing-box", "shadowvpn2-router-smoke:local", "check", "-c",
+                $"/config/{fileName}"
+            },
+            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
+        })!;
+        var stdout = await process.StandardOutput.ReadToEndAsync();
+        var stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        process.ExitCode.Should().Be(0, $"{fileName}: {stdout}{stderr}");
     }
 
     private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,

@@ -20,7 +20,7 @@ RUN rm -f /out/ravendb/libzstd.win.* /out/ravendb/libzstd.mac.* /out/ravendb/lib
     /out/ravendb/alpine-librdkafka.so /out/ravendb/centos8-librdkafka.so
 
 FROM golang:1.26.8-bookworm AS singbox-build
-ARG SINGBOX_LX_REVISION=5041389830adce1d1dd797968dd5772be977352d
+ARG SINGBOX_LX_REVISION=43ffdc8c1a8b8754deda88e95f024bc5bdc44b44
 WORKDIR /src/sing-box-lx
 RUN git init . \
     && git remote add origin https://github.com/IlluminedProject/sing-box-lx.git \

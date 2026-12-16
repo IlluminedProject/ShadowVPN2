@@ -76,6 +76,34 @@ public sealed class SingBoxRuntimeClient : IDisposable {
         return payload?.Peers ?? [];
     }
 
+    public async Task PutOutboundAsync(OutboundConfig outbound, CancellationToken ct) {
+        using var request = new HttpRequestMessage(HttpMethod.Put,
+            $"runtime/outbounds/{Uri.EscapeDataString(outbound.Tag)}") {
+            Content = JsonContent.Create<OutboundConfig>(outbound, options: SingBoxService.SerializerOptions)
+        };
+        using var response = await http.SendAsync(request, ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task DeleteOutboundAsync(string tag, CancellationToken ct) {
+        using var response = await http.DeleteAsync($"runtime/outbounds/{Uri.EscapeDataString(tag)}", ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task PutEndpointAsync(EndpointConfig endpoint, CancellationToken ct) {
+        using var request = new HttpRequestMessage(HttpMethod.Put,
+            $"runtime/endpoints/{Uri.EscapeDataString(endpoint.Tag)}") {
+            Content = JsonContent.Create<EndpointConfig>(endpoint, options: SingBoxService.SerializerOptions)
+        };
+        using var response = await http.SendAsync(request, ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
+    public async Task DeleteEndpointAsync(string tag, CancellationToken ct) {
+        using var response = await http.DeleteAsync($"runtime/endpoints/{Uri.EscapeDataString(tag)}", ct);
+        await EnsureSuccessAsync(response, ct);
+    }
+
     public async Task PutRuleSetAsync(string tag, RouterRuleSetFormat format,
         ReadOnlyMemory<byte> payload, CancellationToken ct = default) {
         using var request = new HttpRequestMessage(HttpMethod.Put,

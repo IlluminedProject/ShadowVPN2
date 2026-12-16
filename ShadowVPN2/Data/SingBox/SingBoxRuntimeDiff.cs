@@ -11,6 +11,7 @@ public static class SingBoxRuntimeDiff {
         if (JsonNode.DeepEquals(left, right)) return false;
         Normalize(left, applied);
         Normalize(right, candidate);
+        NormalizeRuntimeExits(left, right);
         return JsonNode.DeepEquals(left, right);
     }
 
@@ -21,6 +22,24 @@ public static class SingBoxRuntimeDiff {
             route.Remove("rules");
             route.Remove("final");
             route.Remove("rule_set");
+        }
+    }
+
+    private static void NormalizeRuntimeExits(JsonNode left, JsonNode right) {
+        RemoveRouterExitNodes(left["outbounds"]!.AsArray());
+        RemoveRouterExitNodes(right["outbounds"]!.AsArray());
+        RemoveRouterExitNodes(left["endpoints"]!.AsArray(), userspaceOnly: true);
+        RemoveRouterExitNodes(right["endpoints"]!.AsArray(), userspaceOnly: true);
+    }
+
+    private static void RemoveRouterExitNodes(JsonArray nodes, bool userspaceOnly = false) {
+        for (var index = nodes.Count - 1; index >= 0; index--) {
+            if (nodes[index] is not JsonObject item ||
+                item["tag"]?.GetValue<string>() is not { } tag ||
+                !RouterRouteCompiler.IsRuntimeExitTag(tag) ||
+
+                (userspaceOnly && item["system"]?.GetValue<bool>() != false)) continue;
+            nodes.RemoveAt(index);
         }
     }
 

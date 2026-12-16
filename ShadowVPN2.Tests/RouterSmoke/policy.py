@@ -10,6 +10,7 @@ mode = sys.argv[2]
 
 exit_a = "11111111-1111-1111-1111-111111111111"
 exit_b = "22222222-2222-2222-2222-222222222222"
+live_exit = "66666666-6666-6666-6666-666666666666"
 primary_id = "33333333-3333-3333-3333-333333333333"
 backup_id = "44444444-4444-4444-4444-444444444444"
 
@@ -50,16 +51,17 @@ router = {
     "exits": [
         {"id": exit_a, "name": "exit-a", "target": {"$type": "node", "nodeId": exit_a_node}},
         {"id": exit_b, "name": "exit-b", "target": {"$type": "node", "nodeId": exit_b_node}},
-    ],
+    ] + ([{"id": live_exit, "name": "live-exit-b", "target": {"$type": "node", "nodeId": exit_b_node}}]
+         if mode == "live-exit" else []),
     "groups": [primary, backup],
     "rules": ([{
         "id": "55555555-5555-5555-5555-555555555555",
         "name": "live-tools-exit-b",
         "enabled": True,
         "domains": ["tools"],
-        "route": {"kind": 2, "targetId": exit_b, "failureAction": 0},
-    }] if mode == "live" else []),
+        "route": {"kind": 2, "targetId": (live_exit if mode == "live-exit" else exit_b), "failureAction": 0},
+    }] if mode in ("live", "live-exit") else []),
     "ruleSets": [],
-    "defaultRoute": ({"kind": 3, "targetId": primary_id, "failureAction": 0} if mode == "live" else route),
+    "defaultRoute": ({"kind": 3, "targetId": primary_id, "failureAction": 0} if mode in ("live", "live-exit") else route),
 }
 json.dump({"router": router}, sys.stdout, separators=(",", ":"))

@@ -55,17 +55,54 @@ public class SingBoxRuntimeDiffTests {
     }
 
     [Fact]
-    public void NewConcreteOutboundOrRelayPortChange_RequiresRestart() {
-        var applied =
-            Config(
-                """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080}],"outbounds":[{"type":"direct","tag":"router-local"}],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
-        var portChanged =
-            Config(
-                """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18081}],"outbounds":[{"type":"direct","tag":"router-local"}],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
-        var outboundAdded = Config(
-            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080}],"outbounds":[{"type":"direct","tag":"router-local"},{"type":"direct","tag":"router-exit-new"}],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+    public void SocksUsersOnlyChange_IsRuntimeChange() {
+        var applied = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen":"100.64.0.1","listen_port":18080,"users":[{"username":"a","password":"p"}]},{"type":"socks","tag":"router-probe-in","listen":"127.0.0.1","listen_port":19091,"users":[{"username":"router-probe-sentinel","password":"secret"}]}]}""");
+        var candidate = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen":"100.64.0.1","listen_port":18080,"users":[{"username":"b","password":"p2"}]},{"type":"socks","tag":"router-probe-in","listen":"127.0.0.1","listen_port":19091,"users":[{"username":"router-probe-sentinel","password":"secret"},{"username":"router-exit-new","password":"secret"}]}]}""");
+
+        Assert.True(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, candidate));
+    }
+
+    [Fact]
+    public void SocksListenPortOrNewInbound_RequiresRestart() {
+        var applied = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080,"users":[]}]}""");
+        var portChanged = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18081,"users":[]}]}""");
+        var inboundAdded = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080,"users":[]},{"type":"socks","tag":"router-probe-in","listen_port":19091,"users":[{"username":"router-probe-sentinel","password":"secret"}]}]}""");
+
         Assert.False(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, portChanged));
-        Assert.False(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, outboundAdded));
+        Assert.False(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, inboundAdded));
+    }
+
+    [Fact]
+    public void NonRouterOutboundAddition_StillRequiresRestart() {
+        var applied = Config(
+            """{"outbounds":[{"type":"direct","tag":"router-local"}],"endpoints":[],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+        var candidate = Config(
+            """{"outbounds":[{"type":"direct","tag":"router-local"},{"type":"direct","tag":"other-exit"}],"endpoints":[],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+
+        Assert.False(SingBoxRuntimeDiff.IsRuntimeOnlyChange(applied, candidate));
+    }
+
+    [Fact]
+    public void RouterExitAdditionRemovalAndParameterChanges_AreRuntimeChanges() {
+        var baseline = Config(
+            """{"outbounds":[{"type":"direct","tag":"router-local"}],"endpoints":[],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+        var withExit = Config(
+            """{"outbounds":[{"type":"direct","tag":"router-local"},{"type":"direct","tag":"router-exit-new","routing_mark":123}],"endpoints":[],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+        var changedExit = Config(
+            """{"outbounds":[{"type":"direct","tag":"router-local"},{"type":"direct","tag":"router-exit-new","routing_mark":456}],"endpoints":[],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+        var withEndpoint = Config(
+            """{"outbounds":[{"type":"direct","tag":"router-local"}],"endpoints":[{"type":"wireguard","tag":"router-exit-wg","system":false,"address":["172.16.0.2/32"],"private_key":"k","peers":[]}],"route":{"rules":[],"rule_set":[],"final":"router-block"}}""");
+
+        Assert.True(SingBoxRuntimeDiff.IsRuntimeOnlyChange(baseline, withExit));
+        Assert.True(SingBoxRuntimeDiff.IsRuntimeOnlyChange(withExit, baseline));
+        Assert.True(SingBoxRuntimeDiff.IsRuntimeOnlyChange(withExit, changedExit));
+        Assert.True(SingBoxRuntimeDiff.IsRuntimeOnlyChange(baseline, withEndpoint));
+        Assert.True(SingBoxRuntimeDiff.IsRuntimeOnlyChange(withEndpoint, baseline));
     }
 
     [Fact]

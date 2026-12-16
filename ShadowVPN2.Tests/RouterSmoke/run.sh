@@ -73,7 +73,7 @@ wait_container_exit() {
 }
 
 if [[ ${SKIP_IMAGE_BUILD:-0} != 1 ]]; then
-    log "Building pinned production image from sing-box-lx 5041389830adce1d1dd797968dd5772be977352d"
+    log "Building pinned production image from sing-box-lx 43ffdc8c1a8b8754deda88e95f024bc5bdc44b44"
     docker build -t shadowvpn2-router-smoke:local -f "$ROOT/ShadowVPN2/Dockerfile" "$ROOT"
     log "Building utility image with the production sing-box binary"
     docker build -t "$TOOLS_IMAGE" -f "$SMOKE_ROOT/Dockerfile.tools" "$SMOKE_ROOT"
@@ -261,5 +261,42 @@ wait_sources "$EXIT_B_IP" "6 Zero-downtime live rule update"
 PID_LIVE_AFTER=$(docker exec "$ENTRY" ps -eo pid=,args= | awk '/sing-box run -c .*proxy\/config.json/ {print $1; exit}')
 [[ "$PID_LIVE_BEFORE" == "$PID_LIVE_AFTER" ]] || fail "proxy PID changed across live rule update: $PID_LIVE_BEFORE -> $PID_LIVE_AFTER"
 log "6 entry sing-box proxy PID LIVE_BEFORE=$PID_LIVE_BEFORE LIVE_AFTER=$PID_LIVE_AFTER"
+
+PID_EXIT_BEFORE=$(docker exec "$ENTRY" ps -eo pid=,args= | awk '/sing-box run -c .*proxy\/config.json/ {print $1; exit}')
+LIVE_EXIT_TAG=router-exit-66666666666666666666666666666666
+runtime_outbounds() {
+    docker cp "$ENTRY:/data/sing-box/proxy/config.json" "$WORK/entry-proxy-config.json" >/dev/null
+    local controller secret
+    controller=$(jq -r '.experimental.clash_api.external_controller' "$WORK/entry-proxy-config.json")
+    secret=$(jq -r '.experimental.clash_api.secret' "$WORK/entry-proxy-config.json")
+    docker exec "$ENTRY" curl -fsS -H "Authorization: Bearer $secret" "http://$controller/runtime/outbounds"
+}
+assert_runtime_outbound_present() {
+    runtime_outbounds | jq -e --arg tag "$LIVE_EXIT_TAG" '.outbounds[] | select(.tag == $tag)' >/dev/null \
+        || fail "runtime outbound $LIVE_EXIT_TAG was not present after live exit add"
+    log "7a runtime outbound present=$LIVE_EXIT_TAG"
+}
+assert_runtime_outbound_absent() {
+    if runtime_outbounds | jq -e --arg tag "$LIVE_EXIT_TAG" '.outbounds[] | select(.tag == $tag)' >/dev/null; then
+        fail "runtime outbound $LIVE_EXIT_TAG remained after live exit removal"
+    fi
+    log "7b runtime outbound removed=$LIVE_EXIT_TAG"
+}
+
+PID_EXIT_BEFORE=$(docker exec "$ENTRY" ps -eo pid=,args= | awk '/sing-box run -c .*proxy\/config.json/ {print $1; exit}')
+test -n "$PID_EXIT_BEFORE" || fail "Could not identify entry proxy PID before live exit add"
+log "7 entry sing-box proxy PID before live exit add=$PID_EXIT_BEFORE"
+apply_policy live-exit
+wait_sources "$EXIT_B_IP" "7a Zero-downtime live exit add"
+assert_runtime_outbound_present
+PID_EXIT_AFTER_ADD=$(docker exec "$ENTRY" ps -eo pid=,args= | awk '/sing-box run -c .*proxy\/config.json/ {print $1; exit}')
+[[ "$PID_EXIT_BEFORE" == "$PID_EXIT_AFTER_ADD" ]] || fail "proxy PID changed across live exit add: $PID_EXIT_BEFORE -> $PID_EXIT_AFTER_ADD"
+log "7 entry sing-box proxy PID after live exit add=$PID_EXIT_AFTER_ADD"
+apply_policy block
+wait_sources "$EXIT_A_IP" "7b Zero-downtime live exit remove"
+assert_runtime_outbound_absent
+PID_EXIT_AFTER_REMOVE=$(docker exec "$ENTRY" ps -eo pid=,args= | awk '/sing-box run -c .*proxy\/config.json/ {print $1; exit}')
+[[ "$PID_EXIT_BEFORE" == "$PID_EXIT_AFTER_REMOVE" ]] || fail "proxy PID changed across live exit remove: $PID_EXIT_BEFORE -> $PID_EXIT_AFTER_REMOVE"
+log "7 entry sing-box proxy PID after live exit remove=$PID_EXIT_AFTER_REMOVE"
 
 log "Router smoke passed: real TCP and UDP traffic used Hysteria2 -> entry -> AWG mesh -> SOCKS5 relay -> exit"
