@@ -37,7 +37,8 @@ public sealed class NaiveProxyMiddlewareTests {
         response[":status"].Should().Be("200");
         response["padding"].Should().Be("backend-padding");
         await client.SendDataAsync(payload, true, timeout.Token);
-        (await client.ReadBodyAsync(timeout.Token)).Should().Equal(greeting.Concat(payload));
+        var responseBody = await client.ReadBodyAsync(timeout.Token);
+        responseBody.Should().Equal(greeting.Concat(payload));
         var forwarded = await headers.Task.WaitAsync(timeout.Token);
         forwarded.Should().StartWith("CONNECT [2001:db8::1]:8443 HTTP/1.1\r\n");
         forwarded.Should().Contain("Host: [2001:db8::1]:8443\r\n");
@@ -75,7 +76,8 @@ public sealed class NaiveProxyMiddlewareTests {
         response[":status"].Should().Be("400");
         response.Should().NotContainKey("proxy-authenticate");
         response.Should().NotContainKey("padding");
-        (await client.ReadBodyAsync(timeout.Token)).Should().BeEmpty();
+        var responseBody = await client.ReadBodyAsync(timeout.Token);
+        responseBody.Should().BeEmpty();
         await backend;
 
         async Task ServeAsync() {
@@ -164,10 +166,14 @@ public sealed class NaiveProxyMiddlewareTests {
             await H2Client.ConnectAsync(host.Address, endStream: false, cancellationToken: timeout.Token);
         (await client.ReadHeadersAsync(timeout.Token))[":status"].Should().Be("200");
         await client.SendDataAsync(new byte[] { 1 }, false, timeout.Token);
-        if (clientAbort)
+        if (clientAbort) {
             await client.ResetAsync(timeout.Token);
-        else
-            (await client.ReadBodyAsync(timeout.Token)).Should().Equal(0x42);
+        }
+        else {
+            var responseBody = await client.ReadBodyAsync(timeout.Token);
+            responseBody.Should().Equal(0x42);
+        }
+
         await backend;
 
         async Task ServeAsync() {

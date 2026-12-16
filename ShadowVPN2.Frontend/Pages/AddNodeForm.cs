@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 
 namespace ShadowVPN2.Frontend.Pages;
@@ -24,7 +25,7 @@ public sealed class AddNodeForm {
         await using var stream = typeof(AddNodeForm).Assembly.GetManifestResourceStream(
             "ShadowVPN2.Frontend.NodeCompose.yaml")!;
         using var reader = new StreamReader(stream);
-        return (await reader.ReadToEndAsync()).ReplaceLineEndings("\n");
+        return await reader.ReadToEndAsync().Then(content => content.ReplaceLineEndings("\n"));
     }
 
     public static string GenerateStartupCommand(string compose, string environment) {

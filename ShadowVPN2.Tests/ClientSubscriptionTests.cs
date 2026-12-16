@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Raven.Client.Documents;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Data;
 using ShadowVPN2.Entities.Proxy;
 using Xunit;
@@ -57,6 +58,7 @@ public class ClientSubscriptionTests {
         if (includeAllUsers)
             expected = [.. expected, "100.64.2.1", "100.64.11.1"];
         Assert.Equal(expected,
-            (await subscription.GetCurrentClientsAsync()).Select(client => client.GetAssignedIp().ToString()));
+            await subscription.GetCurrentClientsAsync()
+                .Then(clients => clients.Select(client => client.GetAssignedIp().ToString())));
     }
 }

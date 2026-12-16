@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox.Models;
@@ -38,8 +39,8 @@ public sealed class RouterSingBoxExtension(
             await session.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId,
                 cancellationToken)
             ?? new EntityGlobalConfiguration();
-        var nodes = (await session.Advanced.LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/",
-            pageSize: int.MaxValue, token: cancellationToken)).ToList();
+        var nodes = await session.Advanced.LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/",
+            pageSize: int.MaxValue, token: cancellationToken).Then(entities => entities.ToList());
         var router = global.Router;
         if (router.Enabled) {
             var localNodeId = localConfiguration.Value.NodeId;

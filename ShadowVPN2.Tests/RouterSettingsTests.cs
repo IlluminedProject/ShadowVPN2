@@ -279,7 +279,8 @@ public sealed class RouterSettingsTests {
         saved.RouterSecrets.RelayPassword.Should().NotBeNullOrWhiteSpace();
         var username = saved.RouterSecrets.RelayUsername;
         var password = saved.RouterSecrets.RelayPassword;
-        JsonSerializer.Serialize(await service.GetAsync()).Should().NotContain("RelayUsername").And
+        var publicSettings = await service.GetAsync();
+        JsonSerializer.Serialize(publicSettings).Should().NotContain("RelayUsername").And
             .NotContain("RelayPassword");
         await service.UpdateAsync(new RouterSettingsRequest
             { Router = new RouterSettingsDto { Enabled = true, RelayPort = 18081 } });

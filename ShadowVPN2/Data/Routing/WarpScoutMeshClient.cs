@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Application;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Cluster;
 using ShadowVPN2.Entities;
@@ -107,8 +108,8 @@ public class WarpScoutMeshClient(
 
         using var clientCertificate = X509CertificateLoader.LoadPkcs12FromFile(
             LocalConfiguration.CertificatePfxPath.Value, null);
-        var pins = (await PeerCertificateTrustService.LoadAsync(ct))
-            .Select(peer => X509Certificate2.CreateFromPem(peer.CertificatePem)).ToArray();
+        var pins = await PeerCertificateTrustService.LoadAsync(ct)
+            .Then(peers => peers.Select(peer => X509Certificate2.CreateFromPem(peer.CertificatePem)).ToArray());
         try {
             using var handler = new HttpClientHandler();
             handler.ClientCertificates.Add(clientCertificate);

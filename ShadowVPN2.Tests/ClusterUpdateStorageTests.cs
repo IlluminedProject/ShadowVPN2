@@ -4,6 +4,7 @@ using Raven.Client.Documents.Changes;
 using Raven.Client.Documents.Operations.CompareExchange;
 using Raven.Client.Documents.Session;
 using Raven.Client.Http;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Cluster;
@@ -41,7 +42,8 @@ public sealed class ClusterUpdateStorageTests(RavenServerFixture server) : IClas
 
         var migrated = await LoadStateAsync(store, timeout.Token);
         migrated.Should().BeEquivalentTo(legacy);
-        Assert.Equal(legacy.Id, (await new ClusterUpdateService(store).GetAsync(timeout.Token))!.Id);
+        Assert.Equal(legacy.Id, await new ClusterUpdateService(store).GetAsync(timeout.Token)
+            .Then(state => state!.Id));
         Assert.Null(await store.Operations.SendAsync(new GetCompareExchangeValueOperation<ClusterUpdateState>(
             ClusterUpdateDocument.DocumentId), token: timeout.Token));
         var retainedHistory = await store.Operations.SendAsync(
@@ -50,11 +52,12 @@ public sealed class ClusterUpdateStorageTests(RavenServerFixture server) : IClas
         Assert.NotNull(retainedHistory);
         Assert.Equal(historyResult.Index, retainedHistory.Index);
         retainedHistory.Value.Should().BeEquivalentTo(history);
-        (await new ClusterUpdateService(store).GetHistoryAsync(timeout.Token)).Should().ContainSingle()
-            .Which.Should().BeEquivalentTo(history);
+        var loadedHistory = await new ClusterUpdateService(store).GetHistoryAsync(timeout.Token);
+        loadedHistory.Should().ContainSingle().Which.Should().BeEquivalentTo(history);
 
         await MigrateAsync(store, timeout.Token);
-        (await LoadStateAsync(store, timeout.Token)).Should().BeEquivalentTo(legacy);
+        var migratedState = await LoadStateAsync(store, timeout.Token);
+        migratedState.Should().BeEquivalentTo(legacy);
     }
 
     [RavenServerFact]
@@ -75,7 +78,8 @@ public sealed class ClusterUpdateStorageTests(RavenServerFixture server) : IClas
             Assert.Contains("both", exception.Message);
         }
 
-        (await LoadStateAsync(store, timeout.Token)).Should().BeEquivalentTo(existing);
+        var loadedState = await LoadStateAsync(store, timeout.Token);
+        loadedState.Should().BeEquivalentTo(existing);
         var retained = await store.Operations.SendAsync(new GetCompareExchangeValueOperation<ClusterUpdateState>(
             ClusterUpdateDocument.DocumentId), token: timeout.Token);
         Assert.NotNull(retained);
@@ -241,7 +245,8 @@ public sealed class ClusterUpdateStorageTests(RavenServerFixture server) : IClas
         Assert.Contains("2 attempts", response.Error);
         Assert.Equal(ClusterUpdateNodeStatus.Completed, response.Nodes[0].Status);
         Assert.Equal(ClusterUpdateNodeStatus.Failed, response.Nodes[1].Status);
-        Assert.Equal(2, (await LoadStateAsync(store, timeout.Token)).Nodes[1].ReconciliationFailures);
+        Assert.Equal(2, await LoadStateAsync(store, timeout.Token)
+            .Then(state => state.Nodes[1].ReconciliationFailures));
     }
 
     [RavenServerFact]
@@ -266,10 +271,11 @@ public sealed class ClusterUpdateStorageTests(RavenServerFixture server) : IClas
 
         var change = await notification.Task.WaitAsync(timeout.Token);
         Assert.Equal(ClusterUpdateDocument.DocumentId, change.Id);
-        Assert.Equal(started.Id, (await service.GetAsync(timeout.Token))!.Id);
+        Assert.Equal(started.Id, await service.GetAsync(timeout.Token).Then(state => state!.Id));
         notification = new TaskCompletionSource<DocumentChange>(TaskCreationOptions.RunContinuationsAsynchronously);
         await service.CancelAsync(started.Id, timeout.Token);
-        Assert.Equal(ClusterUpdateDocument.DocumentId, (await notification.Task.WaitAsync(timeout.Token)).Id);
+        Assert.Equal(ClusterUpdateDocument.DocumentId,
+            await notification.Task.WaitAsync(timeout.Token).Then(change => change.Id));
         Assert.Equal(ClusterUpdateStatus.Cancelled, (await service.GetAsync(timeout.Token))!.Status);
     }
 

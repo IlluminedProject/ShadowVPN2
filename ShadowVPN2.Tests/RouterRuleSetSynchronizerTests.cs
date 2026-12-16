@@ -112,7 +112,8 @@ public sealed class RouterRuleSetSynchronizerTests {
             var result = await synchronizer.SynchronizeAsync([ruleSet], directory, [ruleSet.Id], true);
 
             result.Failed.Should().Be(0);
-            (await File.ReadAllBytesAsync(path)).Should().Equal(bytes);
+            var writtenBytes = await File.ReadAllBytesAsync(path);
+            writtenBytes.Should().Equal(bytes);
         }
         finally {
             Directory.Delete(directory, true);

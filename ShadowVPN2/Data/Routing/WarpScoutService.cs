@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using ShadowVPN2.Contracts.Application;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Entities.Routing;
 using ShadowVPN2.Exceptions;
@@ -152,7 +153,7 @@ public sealed class WarpScoutService(
         Func<Guid, Task<WarpScanStatus>> forward, CancellationToken ct) {
         if (nodeId == Guid.Empty)
             throw new AppException(StatusCodes.Status400BadRequest, "A target node is required.");
-        if (!(await nodes.GetNodesAsync()).Any(candidate => candidate.NodeId == nodeId))
+        if (!await nodes.GetNodesAsync().Then(result => result.Any(candidate => candidate.NodeId == nodeId)))
             throw new AppException(StatusCodes.Status404NotFound, "The target node was not found.");
 
         var localNodeId = localConfiguration.Value.NodeId;
@@ -169,7 +170,8 @@ public sealed class WarpScoutService(
                 logger.LogInformation(
                     "WARP {Operation} for {Protocol} on node {NodeId} needs an account from node {RegistrationNodeId}",
                     operation, protocol, nodeId, registeredOn);
-                accountId = (await EnsureOrRegisterAccountAsync(registeredOn, IsMasque(protocol), ct)).Id;
+                accountId = await EnsureOrRegisterAccountAsync(registeredOn, IsMasque(protocol), ct)
+                    .Then(account => account.Id);
             }
 
             if (!isLocal) {
@@ -188,7 +190,8 @@ public sealed class WarpScoutService(
                 return remote;
             }
 
-            var account = (await accounts.LoadAsync([accountId.Value], ct)).GetValueOrDefault(accountId.Value);
+            var account = await accounts.LoadAsync([accountId.Value], ct)
+                .Then(accountsById => accountsById.GetValueOrDefault(accountId.Value));
             if (account is null) {
                 logger.LogWarning(
                     "Could not start WARP {Operation} on node {NodeId} because account {AccountId} was not found",

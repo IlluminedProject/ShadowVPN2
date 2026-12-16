@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure.Configurations;
@@ -129,7 +130,7 @@ public sealed class NodeNetworkService(
         try {
             var client = httpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(5);
-            var value = (await client.GetStringAsync(url, cancellationToken)).Trim();
+            var value = await client.GetStringAsync(url, cancellationToken).Then(value => value.Trim());
             return IPAddress.TryParse(value, out var address) && address.AddressFamily == expectedFamily
                 ? address.ToString()
                 : null;

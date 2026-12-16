@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShadowVPN2.Contracts.Extensions;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Cluster;
@@ -34,7 +35,8 @@ public class ClusterController(
     [HttpGet("awg-settings")]
     [Authorize(Policy = AppPermissions.Settings.View)]
     public async Task<AwgClusterSettings> GetAwgSettings(CancellationToken cancellationToken) {
-        var awg = (await globalConfigurationService.GetAsync(cancellationToken)).AwgSettings;
+        var awg = await globalConfigurationService.GetAsync(cancellationToken)
+            .Then(configuration => configuration.AwgSettings);
         return MapAwgSettings(awg);
     }
 

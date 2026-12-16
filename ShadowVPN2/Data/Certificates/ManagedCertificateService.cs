@@ -89,12 +89,6 @@ public sealed class ManagedCertificateService(
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<EntityManagedCertificate?> GetEntityAsync(Guid nodeId,
-        CancellationToken cancellationToken = default) {
-        return (await GetEntitiesAsync(nodeId, cancellationToken))
-            .OrderBy(entity => entity.Domain?.ToString(), StringComparer.Ordinal).FirstOrDefault();
-    }
-
     public async Task SaveAsync(Guid nodeId, IReadOnlyList<HostName> domains, string certificatePem,
         string privateKeyPem, CancellationToken cancellationToken = default, int domainOrder = 0) {
         using var certificate = X509Certificate2.CreateFromPem(certificatePem, privateKeyPem);

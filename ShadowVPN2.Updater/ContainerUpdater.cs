@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Options;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Infrastructure.Containers.Docker;
 using ShadowVPN2.Infrastructure.Containers.Docker.Models;
@@ -110,7 +111,7 @@ public sealed class ContainerUpdater(
             throw new InvalidOperationException("Target container is not the ShadowVPN2 Compose service");
         if (original.State.Running && original.State.Health?.Status == "healthy" &&
             (original.Config.Image == image ||
-             original.Image == (await docker.InspectImageAsync(image, token)).Id)) {
+             original.Image == await docker.InspectImageAsync(image, token).Then(inspected => inspected.Id))) {
             logger.LogInformation("Container {ContainerName} is already healthy at {ImageReference}", ContainerName,
                 image);
             return repository;
@@ -219,11 +220,13 @@ public sealed class ContainerUpdater(
             var settings = options.Value;
             var updaterReference = settings.ImageReference;
             if (string.IsNullOrWhiteSpace(updaterReference))
-                updaterReference = (await docker.InspectAsync(settings.SelfContainerName, cleanupToken))?.Config.Image;
+                updaterReference = await docker.InspectAsync(settings.SelfContainerName, cleanupToken)
+                    .Then(container => container?.Config.Image);
             var updaterRepository = TryGetImageRepository(updaterReference);
             var images = await docker.ListImagesAsync(cleanupToken);
-            var usedIds = (await docker.ListContainersAsync(cleanupToken))
-                .Select(container => container.ImageId).ToHashSet(StringComparer.Ordinal);
+            var usedIds = await docker.ListContainersAsync(cleanupToken)
+                .Then(containers =>
+                    containers.Select(container => container.ImageId).ToHashSet(StringComparer.Ordinal));
 
             foreach (var image in images) {
                 if (!ImageDigest.IsValid(image.Id) || usedIds.Contains(image.Id) ||

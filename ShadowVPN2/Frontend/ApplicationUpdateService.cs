@@ -1,6 +1,7 @@
 using System.Net;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Application;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Data;
 using ShadowVPN2.Data.Cluster;
@@ -23,7 +24,8 @@ public sealed class ApplicationUpdateService(
 
     public async Task<ClusterUpdateResponse?> GetStatusAsync(CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
-        return await AddNodeMetadataAsync(await updates.GetStatusAsync(cancellationToken), cancellationToken);
+        return await updates.GetStatusAsync(cancellationToken)
+            .Then(status => AddNodeMetadataAsync(status, cancellationToken));
     }
 
     public async Task<IReadOnlyList<ApplicationUpdateHistoryResponse>> GetHistoryAsync(
@@ -37,7 +39,7 @@ public sealed class ApplicationUpdateService(
         await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
         try {
             var status = await updates.StartAsync(backwardCompatible, cancellationToken);
-            return (await AddNodeMetadataAsync(status, cancellationToken))!;
+            return await AddNodeMetadataAsync(status, cancellationToken).Then(response => response!);
         }
         catch (AppException exception) when (exception.StatusCode == StatusCodes.Status409Conflict) {
             logger.LogWarning(exception, "Cluster update start rejected: {Reason}", exception.Message);
@@ -50,7 +52,7 @@ public sealed class ApplicationUpdateService(
         await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
         try {
             var status = await updates.CancelAsync(updateId, cancellationToken);
-            return (await AddNodeMetadataAsync(status, cancellationToken))!;
+            return await AddNodeMetadataAsync(status, cancellationToken).Then(response => response!);
         }
         catch (AppException exception) when (exception.StatusCode == StatusCodes.Status409Conflict) {
             logger.LogWarning(exception, "Cluster update cancellation rejected: {Reason}", exception.Message);

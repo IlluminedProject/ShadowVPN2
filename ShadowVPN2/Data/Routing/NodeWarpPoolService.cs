@@ -5,6 +5,7 @@ using System.Text.Json;
 using FluentValidation;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Entities;
@@ -65,7 +66,7 @@ public sealed class NodeWarpPoolService(
             using var session = documentStore.OpenAsyncSession();
             var node = await session.Query<EntityClusterNode>().FirstOrDefaultAsync(item => item.NodeId == nodeId, ct)
                        ?? throw new AppException(StatusCodes.Status404NotFound, "The cluster node was not found.");
-            var router = (await globalConfiguration.GetAsync(ct)).Router;
+            var router = await globalConfiguration.GetAsync(ct).Then(configuration => configuration.Router);
             var target = GetUsedTargets(router, nodeId).FirstOrDefault().Target ??
                          router.Exits.Select(exit => exit.Target).OfType<LocalWarpExitTarget>().FirstOrDefault();
             var poolSize = settings.PoolSize ?? target?.PoolSize ?? 3;
@@ -188,9 +189,9 @@ public sealed class NodeWarpPoolService(
     }
 
     private async Task RefreshInputsAsync(CancellationToken ct, bool forceScan = false) {
-        var router = (await globalConfiguration.GetAsync(ct)).Router;
+        var router = await globalConfiguration.GetAsync(ct).Then(configuration => configuration.Router);
         var nodeId = localConfiguration.Value.NodeId;
-        var node = (await GetNodesAsync(ct)).FirstOrDefault(item => item.NodeId == nodeId);
+        var node = await GetNodesAsync(ct).Then(nodes => nodes.FirstOrDefault(item => item.NodeId == nodeId));
         _nodeSettings = node?.Warp;
         var targetAndIds = GetUsedTargets(router, nodeId).FirstOrDefault();
         _target = targetAndIds.Target ??
@@ -344,8 +345,9 @@ public sealed class NodeWarpPoolService(
         var pool = BuildPool(eligible, supportedAccounts, mode, desired);
 
         var healthy = state.ActivePool.Count >= poolSize &&
-                      (await routerRuntime.GetStatusAsync(localConfiguration.Value.NodeId, ct))?.Exits
-                      .Any(exit => _exitIds.Contains(exit.ExitId) && exit.Available) == true;
+                      await routerRuntime.GetStatusAsync(localConfiguration.Value.NodeId, ct)
+                          .Then(status =>
+                              status?.Exits.Any(exit => _exitIds.Contains(exit.ExitId) && exit.Available) == true);
         var settingsMatch = PoolMatches(state.ActivePool, protocols, ingress, egress, poolSize, desired);
         var changed = policyChanged || _policyChanged || !settingsMatch;
         var swapAllowed = manual || changed || state.ActivePool.Count == 0 || (!healthy &&
@@ -485,11 +487,12 @@ public sealed class NodeWarpPoolService(
     }
 
     private async Task<WarpAccountSummaryResponse> RegisterAccountAsync(CancellationToken ct) {
-        try { return await SaveRegisteredAsync(await runner.RegisterAsync(true, ct, Guid.NewGuid()), ct); }
+        try { return await runner.RegisterAsync(true, ct, Guid.NewGuid()).Then(json => SaveRegisteredAsync(json, ct)); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch {
-            var fallback = _registrationNodeId ?? (await GetNodesAsync(ct)).FirstOrDefault(node =>
-                node.NodeId != localConfiguration.Value.NodeId && node.JoinMembershipCommitted)?.NodeId;
+            var fallback = _registrationNodeId ?? (await GetNodesAsync(ct)
+                .Then(nodes => nodes.FirstOrDefault(node =>
+                    node.NodeId != localConfiguration.Value.NodeId && node.JoinMembershipCommitted)))?.NodeId;
             if (fallback is null || fallback == localConfiguration.Value.NodeId) throw;
             return await meshClient.RegisterAsync(fallback.Value,
                 new WarpAccountRegistrationRequest(fallback.Value), ct);
@@ -502,8 +505,8 @@ public sealed class NodeWarpPoolService(
 
     private async Task<List<EntityClusterNode>> GetNodesAsync(CancellationToken ct) {
         using var session = documentStore.OpenAsyncSession();
-        return (await session.Advanced.LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/",
-            pageSize: int.MaxValue, token: ct)).ToList();
+        return await session.Advanced.LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/",
+            pageSize: int.MaxValue, token: ct).Then(entities => entities.ToList());
     }
 
     private static List<(LocalWarpExitTarget Target, HashSet<Guid> ExitIds)> GetUsedTargets(

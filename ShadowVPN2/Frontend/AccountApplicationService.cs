@@ -1,6 +1,7 @@
 using System.Buffers.Text;
 using Microsoft.AspNetCore.Identity;
 using ShadowVPN2.Contracts.Application;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Infrastructure.Authentication;
 
 namespace ShadowVPN2.Frontend;
@@ -35,9 +36,9 @@ public sealed class AccountApplicationService(
     }
 
     public async Task<IReadOnlyList<PasskeyResponse>> GetPasskeysAsync(ApplicationUser user) {
-        return (await userManager.GetPasskeysAsync(user)).Select(passkey => new PasskeyResponse {
+        return await userManager.GetPasskeysAsync(user).Then(passkeys => passkeys.Select(passkey => new PasskeyResponse {
             Id = Base64Url.EncodeToString(passkey.CredentialId), Name = passkey.Name
-        }).ToArray();
+        }).ToArray());
     }
 
     public async Task<AuthenticatorSetupResponse> GetAuthenticatorSetupAsync(ApplicationUser user) {

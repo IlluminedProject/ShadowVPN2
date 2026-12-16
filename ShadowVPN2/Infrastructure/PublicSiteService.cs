@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Data;
 using ShadowVPN2.Entities;
 
@@ -14,7 +15,8 @@ public sealed class PublicSiteService(
 
     public async Task<(PublicSiteSettings Settings, string? Html)> GetAsync(Uri publicOrigin,
         CancellationToken cancellationToken = default) {
-        var settings = (await configurationService.GetAsync(cancellationToken)).PublicSite;
+        var settings = await configurationService.GetAsync(cancellationToken)
+            .Then(configuration => configuration.PublicSite);
         if (!settings.Enabled || string.IsNullOrWhiteSpace(settings.SourceUrl)) return (settings, null);
         if (cached is { } value && value.Url == settings.SourceUrl && value.PublicOrigin == publicOrigin &&
             value.ExpiresAt > DateTimeOffset.UtcNow)
@@ -43,7 +45,8 @@ public sealed class PublicSiteService(
 
     public async Task<ProxyResponse?> ProxyAsync(Uri publicOrigin, PathString path, QueryString query,
         string method, CancellationToken cancellationToken = default) {
-        var settings = (await configurationService.GetAsync(cancellationToken)).PublicSite;
+        var settings = await configurationService.GetAsync(cancellationToken)
+            .Then(configuration => configuration.PublicSite);
         if (!settings.Enabled || string.IsNullOrWhiteSpace(settings.SourceUrl) || method is not ("GET" or "HEAD"))
             return null;
 

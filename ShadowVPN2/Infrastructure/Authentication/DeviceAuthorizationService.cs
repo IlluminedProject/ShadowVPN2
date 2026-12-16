@@ -8,6 +8,7 @@ using Raven.Client.Documents;
 using Raven.Client.Documents.Operations.Identities;
 using Raven.Client.Documents.Session;
 using Raven.Client.Exceptions;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Data;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Auth;
@@ -36,7 +37,7 @@ public sealed class DeviceAuthorizationService(
 
     public async Task<(DeviceAuthorizationStartResponse Response, string CorrelationSecret)> StartAsync(
         CancellationToken cancellationToken) {
-        var provider = GetProvider(await configurationService.GetAsync(cancellationToken));
+        var provider = await configurationService.GetAsync(cancellationToken).Then(GetProvider);
         var result = await openIddictClient.ChallengeUsingDeviceAsync(new DeviceChallengeRequest {
             ProviderName = provider.SchemeName,
             Scopes = (provider.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } scopes
@@ -184,7 +185,8 @@ public sealed class DeviceAuthorizationService(
             var isFirstAdmin = false;
             if (user is null) {
                 var config = await configurationService.GetAsync(cancellationToken);
-                isFirstAdmin = (await userManager.GetUsersInRoleAsync(AppRoles.Administrator)).Count == 0;
+                isFirstAdmin = await userManager.GetUsersInRoleAsync(AppRoles.Administrator)
+                    .Then(users => users.Count == 0);
                 if (!isFirstAdmin && !config.SelfRegistrationEnabled)
                     return await FailCompletionAsync(transaction, "Self-registration is disabled.", cancellationToken);
 

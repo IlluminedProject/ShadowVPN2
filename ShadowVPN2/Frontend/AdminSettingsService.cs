@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Options;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Extensions;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Contracts.Settings;
 using ShadowVPN2.Data;
@@ -119,7 +120,8 @@ public sealed class AdminSettingsService(
 
     public async Task<AwgClusterSettings> GetAwgSettingsAsync(CancellationToken cancellationToken = default) {
         await RequireViewAsync(cancellationToken);
-        return MapAwgSettings((await globalConfigurationService.GetAsync(cancellationToken)).AwgSettings);
+        return await globalConfigurationService.GetAsync(cancellationToken)
+            .Then(configuration => MapAwgSettings(configuration.AwgSettings));
     }
 
     public async Task SaveAwgSettingsAsync(AwgClusterSettings request,

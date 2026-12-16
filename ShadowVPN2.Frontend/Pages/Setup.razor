@@ -9,6 +9,7 @@
 @using System.Net
 @using System.Net.Sockets
 @using RandomFriendlyNameGenerator
+@using ShadowVPN2.Contracts.Infrastructure.Extensions
 @implements IAsyncDisposable
 
 <PageTitle>Initial setup - ShadowVPN2</PageTitle>
@@ -307,7 +308,7 @@
         _error = null;
         try
         {
-            _publicAddress = HostName.ParseOptional(await SetupApi.GetPublicIpAsync());
+            _publicAddress = await SetupApi.GetPublicIpAsync().Then(HostName.ParseOptional);
             if (!manualRefresh && _node.Domain == _browserAddress && IsPrivateIpOrLocalhost(_browserAddress.ToString())
                 && _publicAddress is not null)
                 SetNodeAddress(_publicAddress);

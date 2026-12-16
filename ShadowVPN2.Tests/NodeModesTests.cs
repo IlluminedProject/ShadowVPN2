@@ -363,10 +363,12 @@ public sealed class NodeModesTests(RavenServerFixture fixture) : IClassFixture<R
         seeded.Should().NotBeNull();
         seeded!.PublicIpv4.Should().Be("198.51.100.7");
 
-        (await session.LoadAsync<EntityNodeNetworkStatus>(NodeNetworkService.GetStatusId(listenerWithDomain.NodeId)))
-            .Should().BeNull();
-        (await session.LoadAsync<EntityNodeNetworkStatus>(NodeNetworkService.GetStatusId(normalNode.NodeId)))
-            .Should().BeNull();
+        var listenerStatus =
+            await session.LoadAsync<EntityNodeNetworkStatus>(NodeNetworkService.GetStatusId(listenerWithDomain.NodeId));
+        listenerStatus.Should().BeNull();
+        var normalNodeStatus =
+            await session.LoadAsync<EntityNodeNetworkStatus>(NodeNetworkService.GetStatusId(normalNode.NodeId));
+        normalNodeStatus.Should().BeNull();
     }
 
     private sealed class RecordingExtension : ISingBoxExtension {

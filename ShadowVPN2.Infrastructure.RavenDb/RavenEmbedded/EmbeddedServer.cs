@@ -19,6 +19,7 @@ using Raven.Client.ServerWide.Operations;
 using Raven.Client.Util;
 using Serilog;
 using Serilog.Events;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ILogger = Serilog.ILogger;
 
 namespace ShadowVPN2.Infrastructure.RavenDb.RavenEmbedded;
@@ -59,7 +60,8 @@ public sealed class EmbeddedServer : IDisposable {
                 $"Please run {nameof(StartServer)}() before trying to use the server");
         }
 
-        return (await server.Value.WithCancellation(token).ConfigureAwait(false)).ServerProcess.Id;
+        return await server.Value.WithCancellation(token)
+            .Then(server => Task.FromResult(server.ServerProcess.Id)).ConfigureAwait(false);
     }
 
     public async Task RestartServerAsync() {
@@ -257,7 +259,8 @@ public sealed class EmbeddedServer : IDisposable {
                 $"Please run {nameof(StartServer)}() before trying to use the server");
         }
 
-        return (await server.Value.WithCancellation(token).ConfigureAwait(false)).ServerUrl;
+        return await server.Value.WithCancellation(token)
+            .Then(server => Task.FromResult(server.ServerUrl)).ConfigureAwait(false);
     }
 
     private void ShutdownServerProcess(Process process) {

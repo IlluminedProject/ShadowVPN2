@@ -1,5 +1,6 @@
 @page "/admin/transports"
 @using System.Net
+@using ShadowVPN2.Contracts.Infrastructure.Extensions
 @rendermode InteractiveServer
 @attribute [Authorize(Policy = "Settings.View")]
 @inject IAdminSettingsService AdminApi
@@ -120,7 +121,7 @@
         try
         {
             var settings = await AdminApi.GetProtocolsAsync();
-            _meshPort = (await AdminApi.GetAwgSettingsAsync()).ListenPort;
+            _meshPort = await AdminApi.GetAwgSettingsAsync().Then(settings => settings.ListenPort);
             _request = new UpdateProtocolsSettingsRequest
             {
                 MainDomain = settings.MainDomain,

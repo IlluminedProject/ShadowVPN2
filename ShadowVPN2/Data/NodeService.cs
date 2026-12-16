@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Changes;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Data.Certificates;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure;
@@ -188,7 +189,7 @@ public class NodeService(
         if (normalizedDomain is { } domain)
             await managedCertificateService.TryReuseAsync(nodeId, [domain], cancellationToken);
 
-        return (await CreateResponsesAsync([node], cancellationToken))[0];
+        return await CreateResponsesAsync([node], cancellationToken).Then(responses => responses[0]);
     }
 
     public async Task<DomainCheckResponse> CheckDomainAsync(Guid nodeId,

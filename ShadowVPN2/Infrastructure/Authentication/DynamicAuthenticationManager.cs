@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.Extensions.Options;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Entities.Auth;
 
 namespace ShadowVPN2.Infrastructure.Authentication;
@@ -45,7 +46,7 @@ public class DynamicAuthenticationManager(
         logger.LogDebug("Added new OIDC options cache for {SchemeName}", schemeName);
 
         // 3. Register scheme in ASP.NET Core if it doesn't exist
-        if (await schemeProvider.GetSchemeAsync(schemeName) == null) {
+        if (await schemeProvider.GetSchemeAsync(schemeName).Then(scheme => scheme is null)) {
             logger.LogInformation("Registering new OIDC authentication scheme: {SchemeName}", schemeName);
             var scheme = new AuthenticationScheme(
                 schemeName,

@@ -8,6 +8,7 @@
 @inject IJSRuntime JsRuntime
 @inject ILogger<Nodes> Logger
 @using System.Net
+@using ShadowVPN2.Contracts.Infrastructure.Extensions
 @implements IAsyncDisposable
 
 <PageTitle>Nodes - ShadowVPN2</PageTitle>
@@ -506,7 +507,7 @@
 
     private async Task LoadNodesAsync()
     {
-        _nodes = (await NodesApi.GetNodesAsync()).OrderBy(node => node.Number).ToArray();
+        _nodes = await NodesApi.GetNodesAsync().Then(nodes => nodes.OrderBy(node => node.Number).ToArray());
     }
 
     private void OpenAddNode()

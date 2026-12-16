@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Operations.Identities;
 using ShadowVPN2.Contracts.Application;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Data;
 using ShadowVPN2.Infrastructure.Authentication;
 using ShadowVPN2.Infrastructure.Extensions;
@@ -179,7 +180,8 @@ public class AuthController(
         }
 
         var configuration = await settingsService.GetConfigurationAsync();
-        var isFirstAdmin = (await userManager.GetUsersInRoleAsync(AppRoles.Administrator)).Count == 0;
+        var isFirstAdmin = await userManager.GetUsersInRoleAsync(AppRoles.Administrator)
+            .Then(users => users.Count == 0);
         if (!isFirstAdmin && !configuration.SelfRegistrationEnabled)
             return Results.Redirect(WithPathBase("/Account/Login?error=registration-disabled"));
 

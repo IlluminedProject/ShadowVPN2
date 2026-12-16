@@ -1,3 +1,4 @@
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Data.Certificates;
 using ShadowVPN2.Data.Subscription.Models.Connections;
@@ -25,7 +26,8 @@ public sealed class NaiveProxySubscriptionContributor(
                             ?? throw new ArgumentException("Invalid NaiveProxy settings", nameof(settings));
         var credentials = await clientService.EnsureNaiveProxyCredentialsAsync(client, cancellationToken);
         var configuredDomain = naiveSettings.MainDomain ??
-                               (await globalConfigurationService.GetAsync(cancellationToken)).MainDomain;
+                               await globalConfigurationService.GetAsync(cancellationToken)
+                                   .Then(configuration => configuration.MainDomain);
         var tlsServerName = configuredDomain ?? sni;
         var managedCertificate = managedCertificateService.GetCertificate(tlsServerName);
         var hasTrustedCertificate = managedCertificate is not null;

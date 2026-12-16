@@ -1,10 +1,12 @@
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Entities;
 
 namespace ShadowVPN2.Data.Certificates;
 
 public sealed class CertificateSettingsService(GlobalConfigurationService globalConfigurationService) {
     public async Task<AcmeSettings> GetAsync(CancellationToken cancellationToken = default) {
-        return (await globalConfigurationService.GetAsync(cancellationToken)).AcmeSettings;
+        return await globalConfigurationService.GetAsync(cancellationToken)
+            .Then(configuration => configuration.AcmeSettings);
     }
 
     public async Task UpdateAsync(UpdateAcmeSettingsRequest request, CancellationToken cancellationToken = default) {

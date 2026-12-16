@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Identity;
 using Raven.Client.Documents.Session;
 using ShadowVPN2.Contracts.Application;
-using ShadowVPN2.Contracts.Auth;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Auth;
@@ -23,13 +23,12 @@ public sealed class AuthApplicationService(
             _ => false
         };
         var deviceFlowProvider = oidc is { IsEnabled: true } && useDeviceFlow ? oidc.SchemeName : null;
-        var externalProviders = (await signInManager.GetExternalAuthenticationSchemesAsync())
-            .Select(provider => new ExternalLoginProviderResponse {
+        var externalProviders = await signInManager.GetExternalAuthenticationSchemesAsync()
+            .Then(providers => providers.Select(provider => new ExternalLoginProviderResponse {
                 Name = provider.Name,
                 DisplayName = provider.DisplayName ?? provider.Name,
                 UseDeviceFlow = provider.Name == deviceFlowProvider
-            })
-            .ToArray();
+            }).ToArray());
 
         return new AuthOptionsResponse {
             LocalLoginEnabled = local?.IsEnabled == true,

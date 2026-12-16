@@ -3,6 +3,7 @@ using Certes.Acme;
 using Certes.Acme.Resource;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
+using ShadowVPN2.Contracts.Infrastructure.Extensions;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Data.Protocols;
 using ShadowVPN2.Entities;
@@ -21,7 +22,8 @@ public sealed class AcmeCertificateService(
     private readonly SemaphoreSlim _renewalLock = new(1, 1);
 
     public async Task RenewNowAsync(CancellationToken cancellationToken = default) {
-        var settings = (await globalConfigurationService.GetAsync(cancellationToken)).AcmeSettings;
+        var settings = await globalConfigurationService.GetAsync(cancellationToken)
+            .Then(configuration => configuration.AcmeSettings);
         Validate(settings);
 
         await _renewalLock.WaitAsync(cancellationToken);
@@ -71,7 +73,8 @@ public sealed class AcmeCertificateService(
         using var timer = new PeriodicTimer(TimeSpan.FromHours(12));
         while (!stoppingToken.IsCancellationRequested) {
             try {
-                var settings = (await globalConfigurationService.GetAsync(stoppingToken)).AcmeSettings;
+                var settings = await globalConfigurationService.GetAsync(stoppingToken)
+                    .Then(configuration => configuration.AcmeSettings);
                 if (settings.Enabled)
                     await RenewNowAsync(stoppingToken);
             }
@@ -99,7 +102,7 @@ public sealed class AcmeCertificateService(
         try {
             var acme = await CreateContextAsync(settings, cancellationToken);
             var order = await acme.NewOrder([domain.ToString()]);
-            var authorizations = (await order.Authorizations()).ToList();
+            var authorizations = await order.Authorizations().Then(items => items.ToList());
             var challenges = new List<IChallengeContext>(authorizations.Count);
             foreach (var authorization in authorizations) {
                 var challenge = await authorization.Http();
