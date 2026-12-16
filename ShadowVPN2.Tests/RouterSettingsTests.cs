@@ -26,6 +26,52 @@ public sealed class RouterSettingsTests {
     }
 
     [Fact]
+    public void External_proxy_exit_target_validates_scope_and_ids() {
+        var validator = new RouterSettingsValidator();
+        var nodeA = Guid.NewGuid();
+        var nodeB = Guid.NewGuid();
+        var target = new ExternalProxyExitTarget { ExternalProxyId = Guid.NewGuid() };
+
+        AssertExternalProxyTargetValid(validator, target);
+        target.NodeScope = RouterRuleNodeScope.Include;
+        target.NodeIds = [nodeA, nodeB];
+        AssertExternalProxyTargetValid(validator, target);
+        target.NodeScope = RouterRuleNodeScope.Exclude;
+        AssertExternalProxyTargetValid(validator, target);
+
+        target.ExternalProxyId = Guid.Empty;
+        AssertExternalProxyTargetInvalid(validator, target);
+        target.ExternalProxyId = Guid.NewGuid();
+        target.NodeScope = RouterRuleNodeScope.All;
+        target.NodeIds = [nodeA];
+        AssertExternalProxyTargetInvalid(validator, target);
+        target.NodeScope = RouterRuleNodeScope.Include;
+        target.NodeIds = [];
+        AssertExternalProxyTargetInvalid(validator, target);
+        target.NodeIds = [nodeA, nodeA];
+        AssertExternalProxyTargetInvalid(validator, target);
+    }
+
+    private static void AssertExternalProxyTargetValid(RouterSettingsValidator validator,
+        ExternalProxyExitTarget target) {
+        var result = validator.Validate(CreateExternalProxyRequest(target));
+        result.IsValid.Should().BeTrue(string.Join("; ", result.Errors.Select(error => error.ErrorMessage)));
+    }
+
+    private static void AssertExternalProxyTargetInvalid(RouterSettingsValidator validator,
+        ExternalProxyExitTarget target) {
+        validator.Validate(CreateExternalProxyRequest(target)).IsValid.Should().BeFalse();
+    }
+
+    private static RouterSettingsRequest CreateExternalProxyRequest(ExternalProxyExitTarget target) {
+        return new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                Exits = [new RouterExit { Name = "external", Target = target }]
+            }
+        };
+    }
+
+    [Fact]
     public void Router_exit_targets_round_trip_with_standard_type_discriminator() {
         var localWarp = new LocalWarpExitTarget {
             Protocols = [WarpScanProtocol.AmneziaWg, WarpScanProtocol.Masque],

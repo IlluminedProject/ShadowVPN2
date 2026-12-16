@@ -19,4 +19,18 @@ public interface IRouterApplicationService {
 
     Task<WarpAccountSummaryResponse> ImportNodeWarpAccountAsync(Guid nodeId, WarpAccountImportRequest request,
         CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<ExternalProxySummaryResponse>> GetExternalProxiesAsync(
+        CancellationToken cancellationToken = default);
+
+    Task<ExternalProxyPreviewResponse> PreviewExternalProxyAsync(ExternalProxyPreviewRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<ExternalProxySummaryResponse> ImportExternalProxyAsync(ExternalProxyImportRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<ExternalProxySummaryResponse> ReimportExternalProxyAsync(Guid id, ExternalProxyImportRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task DeleteExternalProxyAsync(Guid id, CancellationToken cancellationToken = default);
 }

@@ -15,7 +15,8 @@ public sealed class RouterController(
     RouterSettingsService routerSettingsService,
     RouterRuleSetSynchronizer ruleSetSynchronizer,
     SingBoxService singBoxService,
-    NodeWarpPoolService warpPoolService) : ControllerBase {
+    NodeWarpPoolService warpPoolService,
+    ExternalProxyService externalProxyService) : ControllerBase {
     [HttpGet]
     public Task<RouterSettingsResponse> Get(CancellationToken cancellationToken) =>
         routerSettingsService.GetAsync(cancellationToken);
@@ -47,6 +48,37 @@ public sealed class RouterController(
     public Task<WarpAccountSummaryResponse> ImportWarpAccount(Guid nodeId,
         [FromBody] WarpAccountImportRequest request, CancellationToken ct) {
         return warpPoolService.ImportAccountAsync(nodeId, request.Name, request.AccountJson, ct);
+    }
+
+    [HttpGet("external-proxies")]
+    public Task<IReadOnlyList<ExternalProxySummaryResponse>> GetExternalProxies(CancellationToken ct) {
+        return externalProxyService.ListAsync(ct);
+    }
+
+    [HttpPost("external-proxies/preview")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    public ExternalProxyPreviewResponse PreviewExternalProxy([FromBody] ExternalProxyPreviewRequest request) {
+        return externalProxyService.Preview(request);
+    }
+
+    [HttpPost("external-proxies/import")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    public Task<ExternalProxySummaryResponse> ImportExternalProxy([FromBody] ExternalProxyImportRequest request,
+        CancellationToken ct) {
+        return externalProxyService.ImportAsync(request, ct);
+    }
+
+    [HttpPut("external-proxies/{id:guid}/reimport")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    public Task<ExternalProxySummaryResponse> ReimportExternalProxy(Guid id,
+        [FromBody] ExternalProxyImportRequest request, CancellationToken ct) {
+        return externalProxyService.ReimportAsync(id, request, ct);
+    }
+
+    [HttpDelete("external-proxies/{id:guid}")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    public Task DeleteExternalProxy(Guid id, CancellationToken ct) {
+        return externalProxyService.DeleteAsync(id, ct);
     }
 
     [HttpGet("catalog")]

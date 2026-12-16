@@ -1,5 +1,7 @@
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.SingBox.Models;
@@ -77,10 +79,19 @@ public sealed class SingBoxRuntimeClient : IDisposable {
     }
 
     public async Task PutOutboundAsync(OutboundConfig outbound, CancellationToken ct) {
+        HttpContent content;
+        if (outbound is RawExternalOutboundConfig raw) {
+            var obj = JsonNode.Parse(raw.RawJson) as JsonObject
+                      ?? throw new JsonException("External proxy outbound must be a JSON object");
+            obj["tag"] = raw.Tag;
+            content = new StringContent(obj.ToJsonString(SerializerOptions), Encoding.UTF8, "application/json");
+        }
+        else {
+            content = JsonContent.Create(outbound, options: SingBoxService.SerializerOptions);
+        }
+
         using var request = new HttpRequestMessage(HttpMethod.Put,
-            $"runtime/outbounds/{Uri.EscapeDataString(outbound.Tag)}") {
-            Content = JsonContent.Create<OutboundConfig>(outbound, options: SingBoxService.SerializerOptions)
-        };
+            $"runtime/outbounds/{Uri.EscapeDataString(outbound.Tag)}") { Content = content };
         using var response = await http.SendAsync(request, ct);
         await EnsureSuccessAsync(response, ct);
     }

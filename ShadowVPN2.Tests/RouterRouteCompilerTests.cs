@@ -130,7 +130,8 @@ public sealed class RouterRouteCompilerTests {
                                                rule.Inbound.Contains(RouterRouteCompiler.ProbeInboundTag));
         enabled.Inbounds.OfType<SocksInboundConfig>()
             .Single(inbound => inbound.Tag == RouterRouteCompiler.ProbeInboundTag).Users
-            .Should().ContainSingle(user => user.Username == "router-probe-sentinel" && user.Password == "process-secret");
+            .Should().ContainSingle(user =>
+                user.Username == "router-probe-sentinel" && user.Password == "process-secret");
         var sniffIndex = enabled.Rules.Select(rule => rule.Action).ToList().IndexOf("sniff");
         sniffIndex.Should().BeGreaterThan(0);
         enabled.Rules[sniffIndex + 1].Action.Should().Be("route");
@@ -434,6 +435,69 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
+    public void External_proxy_owner_compiles_raw_outbound_and_relay_route_even_when_unused_locally() {
+        var (local, remote) = CreateNodes();
+        var proxyId = Guid.NewGuid();
+        var exit = new RouterExit {
+            Id = Guid.NewGuid(), Name = "external",
+            Target = new ExternalProxyExitTarget {
+                ExternalProxyId = proxyId, NodeScope = RouterRuleNodeScope.Include,
+                NodeIds = [local.NodeId]
+            }
+        };
+        var router = new RouterConfiguration { Enabled = true, Exits = [exit] };
+        var proxy = new EntityExternalProxy {
+            Id = $"ExternalProxies/{proxyId:D}", Name = "external", Protocol = "socks", SourceFormat = "sing-box",
+            OutboundJson = "{\"type\":\"socks\",\"server\":\"proxy.test\",\"server_port\":1080,\"tag\":\"source\"}"
+        };
+
+        var compiled = new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote],
+            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy> { [proxyId] = proxy },
+            null, "relay", "relay-secret", 19091, "process-secret",
+            address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
+
+        var outbound = Assert.Single(compiled.Outbounds.OfType<RawExternalOutboundConfig>());
+        Assert.Equal($"router-exit-{exit.Id:N}", outbound.Tag);
+        Assert.Same(proxy.OutboundJson, outbound.RawJson);
+        Assert.Contains(compiled.Inbounds.OfType<SocksInboundConfig>()
+                .Single(inbound => inbound.Tag == RouterRouteCompiler.RelayInboundTag).Users,
+            user => user.Username == $"ext-{exit.Id:N}");
+
+        Assert.Contains(compiled.Rules, rule => rule.AuthUser?.Contains($"ext-{exit.Id:N}") == true &&
+                                                rule.Outbound == outbound.Tag);
+    }
+
+    [Fact]
+    public void External_proxy_remote_node_relays_to_deterministically_selected_owner() {
+        var (local, remote) = CreateNodes();
+        var proxyId = Guid.NewGuid();
+        var exit = new RouterExit {
+            Id = Guid.NewGuid(), Name = "external",
+            Target = new ExternalProxyExitTarget {
+                ExternalProxyId = proxyId, NodeScope = RouterRuleNodeScope.Include,
+                NodeIds = [remote.NodeId]
+            }
+        };
+        var router = new RouterConfiguration { Enabled = true, Exits = [exit] };
+        var proxy = new EntityExternalProxy {
+            Id = $"ExternalProxies/{proxyId:D}", Name = "external", Protocol = "socks", SourceFormat = "sing-box",
+            OutboundJson = "{\"type\":\"socks\",\"server\":\"proxy.test\",\"server_port\":1080}"
+        };
+
+        var compiled = new RouterRouteCompiler().Compile(router, local.NodeId, [remote, local],
+            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy> { [proxyId] = proxy },
+            null, "relay", "relay-secret", 19091, "process-secret",
+            address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
+
+        Assert.Equal($"router-exit-{exit.Id:N}", compiled.ExitOutboundTags[exit.Id]);
+        var relay = Assert.Single(compiled.Outbounds.OfType<SocksOutboundConfig>());
+        Assert.Equal(remote.AwgMeshIp, relay.Server);
+        Assert.Equal($"ext-{exit.Id:N}", relay.Username);
+        Assert.Equal("relay-secret", relay.Password);
+        Assert.DoesNotContain(compiled.Outbounds, outbound => outbound is RawExternalOutboundConfig);
+    }
+
+    [Fact]
     public void LocalWarp_empty_or_invalid_pool_fails_closed_and_single_valid_slot_is_direct() {
         var (local, remote) = CreateNodes();
         var exit = CreateLocalWarpExit(WarpLoadBalanceMode.Sticky);
@@ -559,17 +623,21 @@ public sealed class RouterRouteCompilerTests {
 
     private static async Task CheckConfigAsync(RouterCompilation compiled, bool enabled) {
         var baseRules = enabled
-            ? [new SingBoxRouteRule {
-                Inbound = [RouterRouteCompiler.RelayInboundTag], Action = "route",
-                Outbound = RouterRouteCompiler.LocalTag
-            }]
+            ? [
+                new SingBoxRouteRule {
+                    Inbound = [RouterRouteCompiler.RelayInboundTag], Action = "route",
+                    Outbound = RouterRouteCompiler.LocalTag
+                }
+            ]
             : compiled.Rules.ToList();
         compiled.Outbounds.Should().NotContain(outbound => outbound is SelectorOutboundConfig);
         var baseOutbounds = enabled
-            ? compiled.Outbounds.Where(outbound => outbound.Tag is "direct" or RouterRouteCompiler.LocalTag or RouterRouteCompiler.BlockTag).ToList()
+            ? compiled.Outbounds.Where(outbound =>
+                outbound.Tag is "direct" or RouterRouteCompiler.LocalTag or RouterRouteCompiler.BlockTag).ToList()
             : compiled.Outbounds.ToList();
         var baseEndpoints = enabled
-            ? compiled.Endpoints.Where(endpoint => !endpoint.Tag.StartsWith("router-exit-", StringComparison.Ordinal)).ToList()
+            ? compiled.Endpoints.Where(endpoint => !endpoint.Tag.StartsWith("router-exit-", StringComparison.Ordinal))
+                .ToList()
             : compiled.Endpoints.ToList();
         var baseConfig = new SingBoxConfig {
             Inbounds = compiled.Inbounds.ToList(), Outbounds = baseOutbounds,
@@ -624,7 +692,8 @@ public sealed class RouterRouteCompilerTests {
         EntityClusterNode remote, IReadOnlyDictionary<Guid, EntityWarpAccount>? warpAccounts = null,
         NodeWarpState? localWarpState = null) {
         return new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote],
-            warpAccounts ?? new Dictionary<Guid, EntityWarpAccount>(), localWarpState, "user", "secret", 19091,
+            warpAccounts ?? new Dictionary<Guid, EntityWarpAccount>(),
+            new Dictionary<Guid, EntityExternalProxy>(), localWarpState, "user", "secret", 19091,
             "process-secret", address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
     }
 

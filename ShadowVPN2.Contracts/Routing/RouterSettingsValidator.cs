@@ -19,12 +19,16 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                 exit.RuleFor(x => x.Id).NotEmpty();
                 exit.RuleFor(x => x.Name).NotEmpty();
                 exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required")
-                    .SetInheritanceValidator(validators => validators.Add(CreateLocalWarpValidator()));
+                    .SetInheritanceValidator(validators => {
+                        validators.Add(CreateLocalWarpValidator());
+                        validators.Add(CreateExternalProxyValidator());
+                    });
                 exit.When(x => x.Target is not null, () => exit.RuleFor(x => x.Target).Must(target => target switch {
                     NodeExitTarget node => node.NodeId != Guid.Empty,
                     LocalDirectExitTarget direct => IsAddress(direct.Inet4BindAddress, AddressFamily.InterNetwork) &&
                                                     IsAddress(direct.Inet6BindAddress, AddressFamily.InterNetworkV6),
                     LocalWarpExitTarget => true,
+                    ExternalProxyExitTarget => true,
                     _ => false
                 }).WithMessage("Exit target must contain a valid node ID or valid IPv4/IPv6 bind addresses"));
             });
@@ -144,6 +148,22 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                 .WithMessage("Default route targets and backup groups must refer to configured exits or groups");
         });
     }
+
+    private static InlineValidator<ExternalProxyExitTarget> CreateExternalProxyValidator() {
+        var validator = new InlineValidator<ExternalProxyExitTarget>();
+        validator.RuleFor(x => x.ExternalProxyId).NotEmpty();
+        validator.RuleFor(x => x.NodeScope).IsInEnum();
+        validator.RuleFor(x => x.NodeIds).Must((item, ids) => item.NodeScope switch {
+            RouterRuleNodeScope.All => ids is null || ids.Count == 0,
+            RouterRuleNodeScope.Include or RouterRuleNodeScope.Exclude => ids is { Count: > 0 } &&
+                                                                          ids.All(id => id != Guid.Empty) &&
+                                                                          ids.Distinct().Count() == ids.Count,
+            _ => false
+        }).WithMessage(
+            "External proxy node scope requires an empty node list for All or unique non-empty node IDs for Include/Exclude");
+        return validator;
+    }
+
 
     private static InlineValidator<LocalWarpExitTarget> CreateLocalWarpValidator() {
         var validator = new InlineValidator<LocalWarpExitTarget>();

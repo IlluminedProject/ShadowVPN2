@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -48,26 +49,30 @@ public sealed class RouterRuntimeServiceTests {
         var router = new RouterConfiguration {
             Enabled = true,
             DefaultProbeUrl = "https://probe.test/ping",
-            Exits = [new RouterExit {
-                Id = Guid.NewGuid(), Name = "live",
-                Target = new LocalDirectExitTarget()
-            }],
+            Exits = [
+                new RouterExit {
+                    Id = Guid.NewGuid(), Name = "live",
+                    Target = new LocalDirectExitTarget()
+                }
+            ],
             DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Exit }
         };
         router.DefaultRoute.TargetId = router.Exits[0].Id;
         var compilation = new RouterRouteCompiler().Compile(router, local.NodeId, [local],
-            new Dictionary<Guid, EntityWarpAccount>(), null, "relay", "password", 1080, "secret", _ => null,
-            Path.GetTempPath());
+            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy>(), null,
+            "relay", "password", 1080, "secret", _ => null, Path.GetTempPath());
         using var runtime = CreateRuntime(local.NodeId, api.Endpoint);
         await using var extension = new RouterSingBoxExtension(null!, Options.Create(new LocalConfiguration {
             NodeId = local.NodeId
-        }), api.Endpoint, new RouterRouteCompiler(), runtime, null!, null!, null!);
+        }), api.Endpoint, new RouterRouteCompiler(), runtime, null!, null!, null!, null!);
         using var client = new SingBoxRuntimeClient(api.Endpoint, NullLogger<SingBoxRuntimeClient>.Instance);
 
         await extension.HydrateRuntimeAsync(client, compilation, router, "topology", timeout.Token);
 
-        Assert.Equal(new[] { "PUT /runtime/outbounds/router-exit-" + router.Exits[0].Id.ToString("N"),
-            "PUT /runtime/outbounds/selectors", "PUT /runtime/route" }, api.Operations);
+        Assert.Equal(new[] {
+            "PUT /runtime/outbounds/router-exit-" + router.Exits[0].Id.ToString("N"),
+            "PUT /runtime/outbounds/selectors", "PUT /runtime/route"
+        }, api.Operations);
     }
 
     [Fact]
@@ -108,8 +113,9 @@ public sealed class RouterRuntimeServiceTests {
         SetCompilation(extension, warpB, router);
         Assert.True(await extension.HasRuntimeChangesAsync(timeout.Token));
         await extension.ApplyRuntimeDiffAsync(client, timeout.Token);
-        Assert.Contains(api.Operations, operation => operation.StartsWith("PUT /runtime/endpoints/router-exit-", StringComparison.Ordinal) ||
-                                                     operation.StartsWith("PUT /runtime/outbounds/router-exit-", StringComparison.Ordinal));
+        Assert.Contains(api.Operations, operation =>
+            operation.StartsWith("PUT /runtime/endpoints/router-exit-", StringComparison.Ordinal) ||
+            operation.StartsWith("PUT /runtime/outbounds/router-exit-", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -170,7 +176,7 @@ public sealed class RouterRuntimeServiceTests {
         var options = Options.Create(new LocalConfiguration { NodeId = localNodeId });
         using var runtime = CreateRuntime(localNodeId, api.Endpoint);
         await using var extension = new RouterSingBoxExtension(null!, options, api.Endpoint, new RouterRouteCompiler(),
-            runtime, null!, null!, null!);
+            runtime, null!, null!, null!, null!);
         using var client = new SingBoxRuntimeClient(api.Endpoint, NullLogger<SingBoxRuntimeClient>.Instance);
 
         await extension.HydrateRuntimeAsync(client, compilation, config, "topology", ct);
@@ -193,7 +199,7 @@ public sealed class RouterRuntimeServiceTests {
     private static RouterSingBoxExtension CreateExtension(EntityClusterNode local, SingBoxRuntimeEndpoint endpoint,
         RouterRouteCompiler compiler) {
         return new RouterSingBoxExtension(null!, Options.Create(new LocalConfiguration { NodeId = local.NodeId }),
-            endpoint, compiler, CreateRuntime(local.NodeId, endpoint), null!, null!, null!);
+            endpoint, compiler, CreateRuntime(local.NodeId, endpoint), null!, null!, null!, null!);
     }
 
     private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,
@@ -209,19 +215,23 @@ public sealed class RouterRuntimeServiceTests {
                 };
             }
         }
-        return compiler.Compile(router, local.NodeId, [local], accounts, warpState, "relay", "password",
-            endpoint.ProbePort, endpoint.Secret, _ => null, Path.GetTempPath());
+
+        return compiler.Compile(router, local.NodeId, [local], accounts, new Dictionary<Guid, EntityExternalProxy>(),
+            warpState, "relay", "password", endpoint.ProbePort, endpoint.Secret, _ => null, Path.GetTempPath());
     }
 
     private static NodeWarpState WarpState(string tag) {
         var accountId = Guid.NewGuid();
         return new NodeWarpState {
-            ActivePool = [new NodeWarpPoolSlot(accountId, WarpScanProtocol.WireGuard,
-                tag == "slot-a" ? "198.51.100.1" : "198.51.100.2", 2408, null, null, null, null, null, null)]
+            ActivePool = [
+                new NodeWarpPoolSlot(accountId, WarpScanProtocol.WireGuard,
+                    tag == "slot-a" ? "198.51.100.1" : "198.51.100.2", 2408, null, null, null, null, null, null)
+            ]
         };
     }
 
-    private static RouterCompilation WithMasqueDependency(RouterCompilation compilation, string outerTag, string innerTag) {
+    private static RouterCompilation WithMasqueDependency(RouterCompilation compilation, string outerTag,
+        string innerTag) {
         var outbounds = compilation.Outbounds.ToList();
         outbounds.RemoveAll(item => item.Tag == innerTag);
         outbounds.Add(new MasqueOutboundConfig {
@@ -233,8 +243,8 @@ public sealed class RouterRuntimeServiceTests {
 
     private static void SetCompilation(RouterSingBoxExtension extension, RouterCompilation compilation,
         RouterConfiguration router) {
-        var fields = typeof(RouterSingBoxExtension).GetFields(System.Reflection.BindingFlags.Instance |
-            System.Reflection.BindingFlags.NonPublic);
+        var fields = typeof(RouterSingBoxExtension).GetFields(BindingFlags.Instance |
+                                                              BindingFlags.NonPublic);
         fields.Single(field => field.Name == "compilation").SetValue(extension, compilation);
         fields.Single(field => field.Name == "pendingRouter").SetValue(extension, router);
         fields.Single(field => field.Name == "lastConfigJson").SetValue(extension, "topology");
@@ -268,8 +278,8 @@ public sealed class RouterRuntimeServiceTests {
         }
 
         var compilation = new RouterRouteCompiler().Compile(config, local.NodeId, [local],
-            new Dictionary<Guid, EntityWarpAccount>(), null, "relay", "password", 1080, "secret", _ => null,
-            Path.GetTempPath());
+            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy>(), null,
+            "relay", "password", 1080, "secret", _ => null, Path.GetTempPath());
         return (config, compilation, local.NodeId);
     }
 
@@ -311,7 +321,8 @@ public sealed class RouterRuntimeServiceTests {
                         if (context.Request.HttpMethod == "PUT") {
                             using var reader = new StreamReader(context.Request.InputStream);
                             RuntimeOutboundBodies[tag] = await reader.ReadToEndAsync();
-                        } else if (context.Request.HttpMethod == "DELETE") RuntimeOutboundBodies.TryRemove(tag, out _);
+                        }
+                        else if (context.Request.HttpMethod == "DELETE") RuntimeOutboundBodies.TryRemove(tag, out _);
                     }
                     else if (path == "/runtime/outbounds/selectors") {
                         Operations.Enqueue($"{context.Request.HttpMethod} {path}");
@@ -328,7 +339,8 @@ public sealed class RouterRuntimeServiceTests {
                         if (context.Request.HttpMethod == "PUT") {
                             using var reader = new StreamReader(context.Request.InputStream);
                             RuntimeEndpointBodies[tag] = await reader.ReadToEndAsync();
-                        } else if (context.Request.HttpMethod == "DELETE") RuntimeEndpointBodies.TryRemove(tag, out _);
+                        }
+                        else if (context.Request.HttpMethod == "DELETE") RuntimeEndpointBodies.TryRemove(tag, out _);
                     }
                     else if (path == "/runtime/route") Operations.Enqueue($"{context.Request.HttpMethod} {path}");
                     else if (path.StartsWith("/runtime/rule-sets/", StringComparison.Ordinal))

@@ -116,7 +116,7 @@ public sealed class RouterApplicationServiceTests {
         var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "test")], "test"));
         var provider = new TestAuthenticationStateProvider(user);
         var context = new FrontendUserContext(provider, new HttpContextAccessor(), null!, authorization);
-        return new RouterApplicationService(null!, null!, null!, null!, null!, context);
+        return new RouterApplicationService(null!, null!, null!, null!, null!, null!, context);
     }
 
     private sealed class TestAuthenticationStateProvider(ClaimsPrincipal principal) : AuthenticationStateProvider {

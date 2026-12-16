@@ -19,7 +19,8 @@ public sealed class RouterRouteCompiler {
 
     public RouterCompilation Compile(RouterConfiguration router, Guid localNodeId,
         IReadOnlyList<EntityClusterNode> nodes, IReadOnlyDictionary<Guid, EntityWarpAccount> warpAccounts,
-        NodeWarpState? localWarpState, string? relayUsername, string? relayPassword,
+        IReadOnlyDictionary<Guid, EntityExternalProxy> externalProxies, NodeWarpState? localWarpState,
+        string? relayUsername, string? relayPassword,
         int probePort, string processSecret, Func<string, string?> interfaceForAddress, string ruleSetDirectory) {
         var outbounds = new List<OutboundConfig>();
         var endpoints = new List<EndpointConfig>();
@@ -47,6 +48,11 @@ public sealed class RouterRouteCompiler {
         var localInterface = interfaceForAddress(localNode.AwgMeshIp);
         if (nodes.Count > 1 && string.IsNullOrWhiteSpace(localInterface))
             throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
+
+        foreach (var exit in router.Exits) {
+            if (exit.Target is ExternalProxyExitTarget)
+                AddExit(exit);
+        }
 
         var applicableRules = router.Rules.Where(rule => rule.Enabled && IsRuleApplicable(rule, localNodeId)).ToList();
         var effectiveDefault = router.NodeDefaultRoutes.FirstOrDefault(item => item.NodeId == localNodeId)?.Route
@@ -133,19 +139,82 @@ public sealed class RouterRouteCompiler {
 
         string AddExit(RouterExit exit) {
             string tag;
-            if (exit.Target is LocalDirectExitTarget direct) tag = AddDirect($"{RuntimeExitTagPrefix}{exit.Id:N}", direct);
+            if (exit.Target is LocalDirectExitTarget direct)
+                tag = AddDirect($"{RuntimeExitTagPrefix}{exit.Id:N}", direct);
             else if (exit.Target is LocalWarpExitTarget localWarp) tag = AddLocalWarp(exit, localWarp);
+            else if (exit.Target is ExternalProxyExitTarget external) tag = AddExternal(exit, external);
             else if (exit.Target is NodeExitTarget target && nodeById.TryGetValue(target.NodeId, out var node)) {
                 tag = node.NodeId == localNodeId
                     ? LocalTag
                     : AddRemoteRelay(exit, node, relayUsername);
             }
-            else throw new InvalidOperationException($"Router exit {exit.Name} references an unavailable node");
+            else tag = BlockTag;
 
             exitTags[exit.Id] = tag;
             if (!exitsByTag.TryGetValue(tag, out var ids)) exitsByTag[tag] = ids = [];
             ids.Add(exit.Id);
             return tag;
+        }
+
+        string AddExternal(RouterExit exit, ExternalProxyExitTarget target) {
+            if (!externalProxies.TryGetValue(target.ExternalProxyId, out var proxy)) return BlockTag;
+
+            var tag = $"{RuntimeExitTagPrefix}{exit.Id:N}";
+            if (IsExternalOwner(target, localNodeId)) {
+                EnsureExternalOwner(exit, proxy);
+                return tag;
+            }
+
+            var owners = nodes.Where(node => node.NodeId != localNodeId && !node.SiteOnly &&
+                                             IsExternalOwner(target, node.NodeId))
+                .OrderBy(node => node.NodeId)
+                .ToList();
+            if (owners.Count == 0) return BlockTag;
+
+            var bindInterface = localInterface ?? interfaceForAddress(localNode.AwgMeshIp);
+            if (string.IsNullOrWhiteSpace(bindInterface))
+                throw new InvalidOperationException($"No mesh interface has address {localNode.AwgMeshIp}");
+
+            var remoteTags = new List<string>(owners.Count);
+            for (var index = 0; index < owners.Count; index++) {
+                var owner = owners[index];
+                var remoteTag = owners.Count == 1 ? tag : $"{tag}-n-{owner.NodeId:N}";
+                remoteTags.Add(remoteTag);
+                if (outbounds.All(item => item.Tag != remoteTag)) {
+                    outbounds.Add(new SocksOutboundConfig {
+                        Tag = remoteTag, Server = owner.AwgMeshIp, ServerPort = router.RelayPort,
+                        Username = $"ext-{exit.Id:N}", Password = relayPassword, BindInterface = bindInterface,
+                        Network = ["tcp", "udp"]
+                    });
+                }
+            }
+
+            if (remoteTags.Count > 1 && outbounds.All(item => item.Tag != tag)) {
+                outbounds.Add(new UrlTestOutboundConfig {
+                    Tag = tag, Outbounds = remoteTags, Url = router.DefaultProbeUrl,
+                    Interval = "30s", Mode = "least_test", Tolerance = 50
+                });
+            }
+
+            return tag;
+        }
+
+        void EnsureExternalOwner(RouterExit exit, EntityExternalProxy proxy) {
+            var tag = $"{RuntimeExitTagPrefix}{exit.Id:N}";
+            if (outbounds.All(item => item.Tag != tag))
+                outbounds.Add(new RawExternalOutboundConfig { Tag = tag, RawJson = proxy.OutboundJson });
+            ownerRelayRoutes[$"ext-{exit.Id:N}"] = tag;
+        }
+
+        bool IsExternalOwner(ExternalProxyExitTarget target, Guid nodeId) {
+            var node = nodeById.GetValueOrDefault(nodeId);
+            if (node == null || node.SiteOnly) return false;
+            return target.NodeScope switch {
+                RouterRuleNodeScope.All => true,
+                RouterRuleNodeScope.Include => target.NodeIds.Contains(nodeId),
+                RouterRuleNodeScope.Exclude => !target.NodeIds.Contains(nodeId),
+                _ => false
+            };
         }
 
         string AddRemoteRelay(RouterExit exit, EntityClusterNode node, string username) {

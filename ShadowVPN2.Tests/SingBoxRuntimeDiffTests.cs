@@ -65,6 +65,45 @@ public class SingBoxRuntimeDiffTests {
     }
 
     [Fact]
+    public async Task SocksUserAndListenPortChange_DoesNotCallRuntimeUserApi() {
+        var applied = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080,"users":[{"username":"a","password":"p"}]}]}""");
+        var candidate = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18081,"users":[{"username":"b","password":"p2"}]}]}""");
+        var calls = 0;
+
+        var runtimeOnly = await SingBoxRuntimeDiff.ApplyRuntimeInboundChangesAsync(candidate.Inbounds,
+            applied.Inbounds, (_, _, _) => {
+                calls++;
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+
+        Assert.False(runtimeOnly);
+        Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task SocksUsersOnlyChange_CallsRuntimeUserApi() {
+        var applied = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080,"users":[{"username":"a","password":"p"}]}]}""");
+        var candidate = Config(
+            """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080,"users":[{"username":"b","password":"p2"}]}]}""");
+        var calls = 0;
+        IReadOnlyList<RuntimeUserDto>? appliedUsers = null;
+
+        var runtimeOnly = await SingBoxRuntimeDiff.ApplyRuntimeInboundChangesAsync(candidate.Inbounds,
+            applied.Inbounds, (_, users, _) => {
+                calls++;
+                appliedUsers = users;
+                return Task.CompletedTask;
+            }, CancellationToken.None);
+
+        Assert.True(runtimeOnly);
+        Assert.Equal(1, calls);
+        Assert.Equal("b", Assert.Single(appliedUsers!).Username);
+    }
+
+    [Fact]
     public void SocksListenPortOrNewInbound_RequiresRestart() {
         var applied = Config(
             """{"inbounds":[{"type":"socks","tag":"router-relay-in","listen_port":18080,"users":[]}]}""");

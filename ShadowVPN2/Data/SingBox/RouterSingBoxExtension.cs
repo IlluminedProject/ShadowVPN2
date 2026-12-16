@@ -1,5 +1,6 @@
 using System.Net.NetworkInformation;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Routing;
@@ -19,7 +20,8 @@ public sealed class RouterSingBoxExtension(
     RouterRuntimeService runtimeService,
     RouterRuleSetSynchronizer ruleSetSynchronizer,
     WarpAccountService warpAccountService,
-    NodeWarpPoolService warpPoolService) : ISingBoxExtension {
+    NodeWarpPoolService warpPoolService,
+    ExternalProxyService externalProxyService) : ISingBoxExtension {
     public const string RuleSetDirectory = "/data/router/rulesets";
     private RouterCompilation? appliedCompilation;
     private RouterConfiguration? appliedRouter;
@@ -52,9 +54,15 @@ public sealed class RouterSingBoxExtension(
         var localWarpState = warpPoolService.State;
         var warpAccountIds = localWarpState?.AccountIds ?? [];
         var warpAccounts = await warpAccountService.LoadAsync(warpAccountIds, cancellationToken);
-        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes, warpAccounts, localWarpState,
-            global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword, runtimeEndpoint.ProbePort,
-            runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);
+        var externalProxyIds = router.Exits
+            .Select(exit => exit.Target)
+            .OfType<ExternalProxyExitTarget>()
+            .Select(target => target.ExternalProxyId)
+            .Distinct();
+        var externalProxies = await externalProxyService.LoadAsync(externalProxyIds, cancellationToken);
+        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes, warpAccounts, externalProxies,
+            localWarpState, global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword,
+            runtimeEndpoint.ProbePort, runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);
 
         pendingRouter = router.Enabled ? router : null;
         if (!router.Enabled) {
@@ -108,7 +116,7 @@ public sealed class RouterSingBoxExtension(
         return !JsonEqual(appliedCompilation.Selectors, compilation.Selectors) ||
                !JsonEqual(appliedCompilation.SelectorDefinitions, compilation.SelectorDefinitions) ||
                !JsonEqual(appliedCompilation.Rules, compilation.Rules) ||
-               !JsonEqual(appliedRuntimeOutbounds, nextRuntimeOutbounds, SingBoxService.SerializerOptions) ||
+               !RuntimeOutboundsEqual(appliedRuntimeOutbounds, nextRuntimeOutbounds) ||
                !JsonEqual(appliedRuntimeEndpoints, nextRuntimeEndpoints, SingBoxService.SerializerOptions) ||
                appliedCompilation.Final != compilation.Final || !JsonEqual(appliedRouter, pendingRouter) ||
                lastConfigJson != appliedTopologyJson;
@@ -170,20 +178,23 @@ public sealed class RouterSingBoxExtension(
             switch (runtimeExit) {
                 case EndpointConfig endpoint:
                     if (previousEndpoints.TryGetValue(endpoint.Tag, out var oldEndpoint) &&
-                        JsonEqual(oldEndpoint, endpoint) && !DependsOnUpdatedExit(endpoint, updatedRuntimeTags)) continue;
+                        JsonEqual(oldEndpoint, endpoint) &&
+                        !DependsOnUpdatedExit(endpoint, updatedRuntimeTags)) continue;
                     await runtimeClient.PutEndpointAsync(endpoint, ct);
                     updatedEndpointTags.Add(endpoint.Tag);
                     updatedRuntimeTags.Add(endpoint.Tag);
                     break;
                 case OutboundConfig outbound:
                     if (previousOutbounds.TryGetValue(outbound.Tag, out var oldOutbound) &&
-                        JsonEqual(oldOutbound, outbound) && !DependsOnUpdatedExit(outbound, updatedRuntimeTags)) continue;
+                        RuntimeOutboundEqual(oldOutbound, outbound) &&
+                        !DependsOnUpdatedExit(outbound, updatedRuntimeTags)) continue;
                     await runtimeClient.PutOutboundAsync(outbound, ct);
                     changedOutboundTags.Add(outbound.Tag);
                     updatedRuntimeTags.Add(outbound.Tag);
                     break;
             }
         }
+
         var addedOrChangedRuleSets = compilation.RuleSets.Where(set =>
             !appliedRuleSetPayloads.TryGetValue(set.Tag, out var payload) ||
             !payload.AsSpan().SequenceEqual(nextPayloads[set.Tag]) ||
@@ -191,8 +202,9 @@ public sealed class RouterSingBoxExtension(
         foreach (var ruleSet in addedOrChangedRuleSets)
             await runtimeClient.PutRuleSetAsync(ruleSet.Tag, ruleSet.Format, nextPayloads[ruleSet.Tag], ct);
         var changedSelectors = compilation.Selectors.Where(selector =>
-            !previousSelectors.TryGetValue(selector.Tag, out var oldSelector) || !JsonEqual(oldSelector, selector) ||
-            selector.Outbounds.Any(tag => changedOutboundTags.Contains(tag) || updatedEndpointTags.Contains(tag)))
+                !previousSelectors.TryGetValue(selector.Tag, out var oldSelector) ||
+                !JsonEqual(oldSelector, selector) ||
+                selector.Outbounds.Any(tag => changedOutboundTags.Contains(tag) || updatedEndpointTags.Contains(tag)))
             .ToList();
         if (changedSelectors.Count > 0) await runtimeClient.PutSelectorsAsync(changedSelectors, ct);
         await runtimeClient.PutRouteAsync(compilation.Rules, compilation.Final ?? RouterRouteCompiler.BlockTag, ct);
@@ -203,7 +215,8 @@ public sealed class RouterSingBoxExtension(
             await runtimeClient.DeleteRuleSetAsync(tag, ct);
         foreach (var runtimeExit in TopologicalRuntimeExits(
                      previousOutbounds.Values.Where(item => !nextOutbounds.ContainsKey(item.Tag)),
-                     previousEndpoints.Values.Where(item => IsRuntimeExit(item) && !nextEndpoints.ContainsKey(item.Tag)),
+                     previousEndpoints.Values.Where(item =>
+                         IsRuntimeExit(item) && !nextEndpoints.ContainsKey(item.Tag)),
                      reverse: true))
             if (runtimeExit is OutboundConfig outbound)
                 await runtimeClient.DeleteOutboundAsync(outbound.Tag, ct);
@@ -242,6 +255,25 @@ public sealed class RouterSingBoxExtension(
         return JsonSerializer.Serialize(left, options) == JsonSerializer.Serialize(right, options);
     }
 
+    private static bool RuntimeOutboundsEqual(IReadOnlyList<OutboundConfig> left,
+        IReadOnlyList<OutboundConfig> right) {
+        return left.Count == right.Count && left.Zip(right).All(pair => RuntimeOutboundEqual(pair.First, pair.Second));
+    }
+
+    private static bool RuntimeOutboundEqual(OutboundConfig left, OutboundConfig right) {
+        return left.Tag == right.Tag && SerializeRuntimeOutbound(left) == SerializeRuntimeOutbound(right);
+    }
+
+    private static string SerializeRuntimeOutbound(OutboundConfig outbound) {
+        if (outbound is not RawExternalOutboundConfig raw)
+            return JsonSerializer.Serialize<OutboundConfig>(outbound, SingBoxService.SerializerOptions);
+
+        var obj = JsonNode.Parse(raw.RawJson) as JsonObject
+                  ?? throw new JsonException("External proxy outbound must be a JSON object");
+        obj["tag"] = raw.Tag;
+        return obj.ToJsonString(SingBoxService.SerializerOptions);
+    }
+
     private static bool IsRuntimeExit(OutboundConfig outbound) {
         return RouterRouteCompiler.IsRuntimeExitTag(outbound.Tag);
     }
@@ -272,7 +304,8 @@ public sealed class RouterSingBoxExtension(
             var tag = RuntimeExitTag(item);
             if (!visited.Add(tag)) return;
             foreach (var dependencyTag in RuntimeExitDependencies(item))
-                if (items.TryGetValue(dependencyTag, out var dependency)) Visit(dependency);
+                if (items.TryGetValue(dependencyTag, out var dependency))
+                    Visit(dependency);
             result.Add(item);
         }
 

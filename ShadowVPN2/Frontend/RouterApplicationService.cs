@@ -16,6 +16,7 @@ public sealed class RouterApplicationService(
     RouterRuntimeService routerRuntimeService,
     RouterRuleSetSynchronizer ruleSetSynchronizer,
     NodeWarpPoolService warpPoolService,
+    ExternalProxyService externalProxyService,
     FrontendUserContext userContext) : IRouterApplicationService {
     public async Task<RouterSettingsResponse> GetSettingsAsync(CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
@@ -98,6 +99,58 @@ public sealed class RouterApplicationService(
         catch (AppException exception) {
             throw TranslateWarpException(exception);
         }
+    }
+
+    public async Task<IReadOnlyList<ExternalProxySummaryResponse>> GetExternalProxiesAsync(
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
+        return await externalProxyService.ListAsync(cancellationToken);
+    }
+
+    public async Task<ExternalProxyPreviewResponse> PreviewExternalProxyAsync(ExternalProxyPreviewRequest request,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        try { return externalProxyService.Preview(request); }
+        catch (ArgumentException exception) {
+            throw TranslateExternalProxyException(HttpStatusCode.BadRequest, exception);
+        }
+    }
+
+    public async Task<ExternalProxySummaryResponse> ImportExternalProxyAsync(ExternalProxyImportRequest request,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        try { return await externalProxyService.ImportAsync(request, cancellationToken); }
+        catch (ArgumentException exception) {
+            throw TranslateExternalProxyException(HttpStatusCode.BadRequest, exception);
+        }
+    }
+
+    public async Task<ExternalProxySummaryResponse> ReimportExternalProxyAsync(Guid id,
+        ExternalProxyImportRequest request, CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        try { return await externalProxyService.ReimportAsync(id, request, cancellationToken); }
+        catch (ArgumentException exception) {
+            throw TranslateExternalProxyException(HttpStatusCode.BadRequest, exception);
+        }
+        catch (KeyNotFoundException exception) {
+            throw TranslateExternalProxyException(HttpStatusCode.NotFound, exception);
+        }
+    }
+
+    public async Task DeleteExternalProxyAsync(Guid id, CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
+        try { await externalProxyService.DeleteAsync(id, cancellationToken); }
+        catch (KeyNotFoundException exception) {
+            throw TranslateExternalProxyException(HttpStatusCode.NotFound, exception);
+        }
+        catch (InvalidOperationException exception) {
+            throw TranslateExternalProxyException(HttpStatusCode.Conflict, exception);
+        }
+    }
+
+    private static ApplicationServiceException TranslateExternalProxyException(HttpStatusCode statusCode,
+        Exception exception) {
+        return new ApplicationServiceException(statusCode, exception.Message, exception);
     }
 
     internal static ApplicationServiceException TranslateValidationException(ValidationException exception) {

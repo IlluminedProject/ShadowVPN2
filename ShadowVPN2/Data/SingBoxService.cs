@@ -9,6 +9,7 @@ using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Proxy;
+using ShadowVPN2.Entities.Routing;
 using ShadowVPN2.Infrastructure.Authentication;
 using ShadowVPN2.Infrastructure.Configurations;
 
@@ -77,6 +78,12 @@ public class SingBoxService(
             .ForDocumentsInCollection<EntityClusterNode>()
             .Subscribe(new ActionObserver<DocumentChange>(change => {
                 logger.LogInformation("Nodes collection changed, reconciling sing-box mode");
+                _ = RegenerateInBackgroundAsync();
+            }));
+        using var externalProxiesSubscription = documentStore.Changes()
+            .ForDocumentsInCollection<EntityExternalProxy>()
+            .Subscribe(new ActionObserver<DocumentChange>(change => {
+                logger.LogInformation("External proxies collection changed, regenerating sing-box config");
                 _ = RegenerateInBackgroundAsync();
             }));
         await RegenerateInBackgroundAsync();
@@ -173,13 +180,8 @@ public class SingBoxService(
     private async Task<bool>
         TryApplyRuntimeAsync(SingBoxConfig candidate, SingBoxConfig applied, CancellationToken ct) {
         try {
-            var appliedInbounds = applied.Inbounds.ToDictionary(inbound => inbound.Tag, inbound => inbound);
-            foreach (var inbound in candidate.Inbounds) {
-                if (!appliedInbounds.TryGetValue(inbound.Tag, out var previous) ||
-                    InboundsEqual(previous, inbound)) continue;
-                if (inbound is not IRuntimeManagedInbound runtimeInbound) return false;
-                await runtimeClient.ReplaceInboundUsersAsync(inbound.Tag, runtimeInbound.RuntimeUsers, ct);
-            }
+            if (!await SingBoxRuntimeDiff.ApplyRuntimeInboundChangesAsync(candidate.Inbounds, applied.Inbounds,
+                    runtimeClient.ReplaceInboundUsersAsync, ct)) return false;
 
             var appliedEndpoints = applied.Endpoints.ToDictionary(endpoint => endpoint.Tag, endpoint => endpoint);
 
@@ -206,10 +208,6 @@ public class SingBoxService(
             logger.LogWarning(exception, "Runtime-only configuration apply failed; falling back to restart");
             return false;
         }
-    }
-
-    private static bool InboundsEqual(InboundConfig left, InboundConfig right) {
-        return JsonSerializer.Serialize(left, SerializerOptions) == JsonSerializer.Serialize(right, SerializerOptions);
     }
 
     private static bool PeersEqual(IReadOnlyList<WireGuardPeer> left, IReadOnlyList<WireGuardPeer> right) {

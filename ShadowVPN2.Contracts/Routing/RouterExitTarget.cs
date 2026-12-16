@@ -6,4 +6,5 @@ namespace ShadowVPN2.Contracts.Routing;
 [JsonDerivedType(typeof(NodeExitTarget), "node")]
 [JsonDerivedType(typeof(LocalDirectExitTarget), "local-direct")]
 [JsonDerivedType(typeof(LocalWarpExitTarget), "local-warp")]
+[JsonDerivedType(typeof(ExternalProxyExitTarget), "external-proxy")]
 public abstract class RouterExitTarget;

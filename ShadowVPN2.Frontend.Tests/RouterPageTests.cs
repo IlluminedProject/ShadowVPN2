@@ -23,6 +23,7 @@ public sealed class RouterPageTests {
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterSettingsTab)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterDrawer)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterRuleDrawer)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(ExternalProxyExitEditor)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterStatusTab)));
     }
 

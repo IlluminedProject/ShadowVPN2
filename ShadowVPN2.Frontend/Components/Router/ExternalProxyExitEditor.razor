@@ -1,0 +1,268 @@
+<div class="d-grid gap-3">
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+    <div class="field">
+        <label class="form-label" for="external-proxy-select">External proxy</label>
+        <select id="external-proxy-select" class="form-select" value="@Target.ExternalProxyId" @onchange="SelectProxy">
+            <option value="@Guid.Empty">Select imported proxy</option>
+            @foreach (var proxy in Proxies)
+            {
+                <option value="@proxy.Id">@proxy.Name (@proxy.Protocol · @Server(proxy.Server, proxy.ServerPort))
+                </option>
+            }
+        </select>
+        <div class="d-flex gap-2 mt-2 flex-wrap">
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="OpenImport">Import new</button>
+            @if (SelectedProxy is not null)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OpenReimport">Re-import
+                </button>
+                <button type="button" class="btn btn-sm btn-outline-danger" @onclick="DeleteAsync">Delete</button>
+            }
+        </div>
+    </div>
+    @if (SelectedProxy is { } selected)
+    {
+        <section class="card card-body" aria-label="Selected proxy details">
+            <div><strong>@selected.Protocol</strong> · @Server(selected.Server, selected.ServerPort)</div>
+            <div>Transport: @Display(selected.Transport) · Security: @Display(selected.Security)</div>
+            <div>Source format: @selected.SourceFormat · Updated: @selected.UpdatedAt.ToLocalTime().ToString("g")</div>
+            @if (selected.Warnings.Count > 0)
+            {
+                <div class="alert alert-warning mt-2 mb-0">
+                    <ul class="mb-0">@foreach (var warning in selected.Warnings)
+                        {
+                            <li>@warning</li>
+                        }
+                    </ul>
+                </div>
+            }
+        </section>
+    }
+    @if (_panelOpen)
+    {
+        <section class="border rounded p-3 d-grid gap-3"
+                 aria-label="@(_reimport ? "Re-import external proxy" : "Import external proxy")">
+            <h3 class="h6 mb-0">@(_reimport ? "Re-import proxy" : "Import proxy")</h3>
+            <div class="field"><label class="form-label" for="external-proxy-name">Name (optional)</label><input
+                    id="external-proxy-name" class="form-control" @bind="_name"/></div>
+            <div class="field"><label class="form-label" for="external-proxy-input">Proxy links or configuration</label><textarea
+                    id="external-proxy-input" class="form-control" rows="6" @bind="_input"></textarea>
+                <div class="form-text">Paste vless://, vmess://, trojan://, ss://, hy2://, tuic://, socks5://,
+                    http(s)://, throne://add/..., sing-box JSON, or Xray JSON.
+                </div>
+            </div>
+            <div class="d-flex gap-2">
+                <button class="btn btn-outline-primary" type="button" @onclick="PreviewAsync">Preview</button>
+                @if (_preview is { Candidates.Count: > 0 })
+                {
+                    <button class="btn btn-primary" type="button"
+                            @onclick="ImportAsync">@(_reimport ? "Re-import" : "Import")</button>
+                }
+                <button class="btn btn-outline-secondary" type="button" @onclick="ClosePanel">Cancel</button>
+            </div>
+            @if (_preview is { } preview)
+            {
+                <div><strong>Detected format:</strong> @preview.DetectedFormat</div>
+                @if (preview.Warnings.Count > 0)
+                {
+                    <div class="alert alert-warning">
+                        <ul class="mb-0">@foreach (var warning in preview.Warnings)
+                            {
+                                <li>@warning</li>
+                            }
+                        </ul>
+                    </div>
+                }
+
+                @if (preview.Candidates.Count > 1)
+                {
+                    <label class="form-label" for="external-proxy-candidate">Candidate</label>
+                    <select id="external-proxy-candidate" class="form-select" @bind="_candidateIndex">
+                        @foreach (var candidate in preview.Candidates)
+                        {
+                            <option
+                                value="@candidate.Index">@candidate.SuggestedName (@candidate.Protocol · @Server(candidate.Server, candidate.ServerPort))
+                            </option>
+                        }
+                    </select>
+                }
+
+                <div class="d-grid gap-2">
+                    @foreach (var candidate in preview.Candidates.Where(c => preview.Candidates.Count == 1 || c.Index == _candidateIndex))
+                    {
+                        <article class="border rounded p-2"><strong>@candidate.SuggestedName</strong>
+                            · @candidate.Protocol · @Server(candidate.Server, candidate.ServerPort)<br/>Transport: @Display(candidate.Transport) ·
+                            Security: @Display(candidate.Security) · Source: @Display(candidate.SourceTag)
+                            @if (candidate.Warnings.Count > 0)
+                            {
+                                <ul class="mb-0">@foreach (var warning in candidate.Warnings)
+                                    {
+                                        <li>@warning</li>
+                                    }
+                                </ul>
+                            }
+                        </article>
+                    }
+                </div>
+            }
+        </section>
+    }
+    <section aria-label="External proxy node scope">
+        <div class="field"><label class="form-label" for="external-proxy-scope">Node scope</label>
+            <select id="external-proxy-scope" class="form-select" value="@Target.NodeScope" @onchange="ScopeChanged">
+                <option value="@RouterRuleNodeScope.All">All nodes (local)</option>
+                <option value="@RouterRuleNodeScope.Include">Only selected nodes (mesh fallback from others)</option>
+                <option value="@RouterRuleNodeScope.Exclude">All except selected nodes (mesh fallback from excluded)
+                </option>
+            </select>
+        </div>
+        @if (Target.NodeScope != RouterRuleNodeScope.All)
+        {
+            <fieldset class="mt-3">
+                <legend class="form-label">Nodes</legend>
+                @foreach (var node in Nodes)
+                {
+                    <div class="form-check" @key="node.NodeId"><input id="@($"external-proxy-node-{node.NodeId}")"
+                                                                      class="form-check-input" type="checkbox"
+                                                                      checked="@Target.NodeIds.Contains(node.NodeId)"
+                                                                      @onchange="args => ToggleNodeAsync(node.NodeId, args.Value is true)"/><label
+                            class="form-check-label"
+                            for="@($"external-proxy-node-{node.NodeId}")">@node.Name</label></div>
+                }
+            </fieldset>
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter][EditorRequired] public ExternalProxyExitTarget Target { get; set; } = new();
+    [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter][EditorRequired] public IReadOnlyList<ExternalProxySummaryResponse> Proxies { get; set; } = [];
+    [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter] public EventCallback OnProxiesChanged { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private string? _error;
+    private bool _panelOpen, _reimport;
+    private string _name = string.Empty, _input = string.Empty;
+    private ExternalProxyPreviewResponse? _preview;
+    private int _candidateIndex;
+    private ExternalProxySummaryResponse? SelectedProxy => Proxies.FirstOrDefault(proxy => proxy.Id == Target.ExternalProxyId);
+
+    private static string Server(string? host, int? port)
+    {
+        return $"{host ?? "?"}:{port?.ToString() ?? "?"}";
+    }
+
+    private static string Display(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? "None" : value;
+    }
+
+    private async Task SelectProxy(ChangeEventArgs args)
+    {
+        if (Guid.TryParse(args.Value?.ToString(), out var id)) Target.ExternalProxyId = id;
+        await Changed.InvokeAsync();
+    }
+
+    private void OpenImport()
+    {
+        _reimport = false;
+        _panelOpen = true;
+        _preview = null;
+        _name = _input = string.Empty;
+        _error = null;
+    }
+
+    private void OpenReimport()
+    {
+        _reimport = true;
+        _panelOpen = true;
+        _preview = null;
+        _name = SelectedProxy?.Name ?? string.Empty;
+        _input = string.Empty;
+        _error = null;
+    }
+
+    private void ClosePanel()
+    {
+        _panelOpen = false;
+    }
+
+    private async Task PreviewAsync()
+    {
+        _error = null;
+        try
+        {
+            _preview = await RouterApi.PreviewExternalProxyAsync(new ExternalProxyPreviewRequest { Input = _input });
+            if (_preview.Candidates.Count > 0) _candidateIndex = _preview.Candidates[0].Index;
+        }
+        catch (ApplicationServiceException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task ImportAsync()
+    {
+        if (_preview is null) return;
+        _error = null;
+        var request = new ExternalProxyImportRequest { Name = string.IsNullOrWhiteSpace(_name) ? null : _name, Input = _input, CandidateIndex = _candidateIndex };
+        try
+        {
+            if (_reimport) await RouterApi.ReimportExternalProxyAsync(Target.ExternalProxyId, request);
+            else
+            {
+                var imported = await RouterApi.ImportExternalProxyAsync(request);
+                Target.ExternalProxyId = imported.Id;
+                await Changed.InvokeAsync();
+            }
+
+            await OnProxiesChanged.InvokeAsync();
+            _panelOpen = false;
+        }
+        catch (ApplicationServiceException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (SelectedProxy is null) return;
+        _error = null;
+        try
+        {
+            await RouterApi.DeleteExternalProxyAsync(Target.ExternalProxyId);
+            Target.ExternalProxyId = Guid.Empty;
+            await OnProxiesChanged.InvokeAsync();
+            await Changed.InvokeAsync();
+        }
+        catch (ApplicationServiceException ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task ScopeChanged(ChangeEventArgs args)
+    {
+        if (Enum.TryParse<RouterRuleNodeScope>(args.Value?.ToString(), out var scope)) Target.NodeScope = scope;
+        if (Target.NodeScope == RouterRuleNodeScope.All) Target.NodeIds.Clear();
+        await Changed.InvokeAsync();
+    }
+
+    private async Task ToggleNodeAsync(Guid nodeId, bool selected)
+    {
+        if (selected)
+        {
+            if (!Target.NodeIds.Contains(nodeId)) Target.NodeIds.Add(nodeId);
+        }
+        else Target.NodeIds.Remove(nodeId);
+
+        await Changed.InvokeAsync();
+    }
+
+}

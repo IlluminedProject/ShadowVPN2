@@ -130,31 +130,57 @@ public class SingBoxRuntimeClientTests : IDisposable {
     public async Task RuntimeExitMethods_SendTypedPayloadsAndEscapedTags() {
         using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
             NullLogger<SingBoxRuntimeClient>.Instance);
-        var outbound = new MasqueOutboundConfig { Tag = "router-exit/a", Server = "192.0.2.1", ServerPort = 443,
-            PrivateKey = "private", PublicKey = "public", Tls = new ClientTlsConfig { Enabled = true, ServerName = "sni.test" } };
-        var endpoint = new WireGuardEndpointConfig { Tag = "router-exit/wg", System = false,
-            Address = ["172.16.0.2/32"], PrivateKey = "key", Peers = [] };
+        var outbound = new MasqueOutboundConfig {
+            Tag = "router-exit/a", Server = "192.0.2.1", ServerPort = 443,
+            PrivateKey = "private", PublicKey = "public",
+            Tls = new ClientTlsConfig { Enabled = true, ServerName = "sni.test" }
+        };
+        var endpoint = new WireGuardEndpointConfig {
+            Tag = "router-exit/wg", System = false,
+            Address = ["172.16.0.2/32"], PrivateKey = "key", Peers = []
+        };
         await client.PutOutboundAsync(outbound, CancellationToken.None);
         await client.DeleteOutboundAsync(outbound.Tag, CancellationToken.None);
         await client.PutEndpointAsync(endpoint, CancellationToken.None);
         await client.DeleteEndpointAsync(endpoint.Tag, CancellationToken.None);
 
         var outboundPut = Assert.Single(requests, request => request.Method == "PUT" &&
-            request.Path == "/runtime/outbounds/router-exit%2Fa");
+                                                             request.Path == "/runtime/outbounds/router-exit%2Fa");
         using (var json = JsonDocument.Parse(outboundPut.Body)) {
             Assert.Equal("masque", json.RootElement.GetProperty("type").GetString());
             Assert.Equal("sni.test", json.RootElement.GetProperty("tls").GetProperty("server_name").GetString());
         }
+
         Assert.StartsWith("application/json", outboundPut.ContentType, StringComparison.Ordinal);
         Assert.Contains(requests, request => request.Method == "DELETE" &&
-            request.Path == "/runtime/outbounds/router-exit%2Fa");
+                                             request.Path == "/runtime/outbounds/router-exit%2Fa");
 
         var endpointPut = Assert.Single(requests, request => request.Method == "PUT" &&
-            request.Path == "/runtime/endpoints/router-exit%2Fwg");
+                                                             request.Path == "/runtime/endpoints/router-exit%2Fwg");
         using (var json = JsonDocument.Parse(endpointPut.Body))
             Assert.Equal("wireguard", json.RootElement.GetProperty("type").GetString());
         Assert.Contains(requests, request => request.Method == "DELETE" &&
-            request.Path == "/runtime/endpoints/router-exit%2Fwg");
+                                             request.Path == "/runtime/endpoints/router-exit%2Fwg");
+    }
+
+    [Fact]
+    public async Task Raw_external_outbound_injects_runtime_tag_and_keeps_protocol_type() {
+        using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
+            NullLogger<SingBoxRuntimeClient>.Instance);
+        var outbound = new RawExternalOutboundConfig {
+            Tag = "router-exit-external",
+            RawJson = "{\"type\":\"hysteria2\",\"server\":\"proxy.test\",\"server_port\":443,\"tag\":\"source\"}"
+        };
+
+        await client.PutOutboundAsync(outbound, CancellationToken.None);
+
+        var request = Assert.Single(requests, item => item.Method == "PUT" &&
+                                                      item.Path == "/runtime/outbounds/router-exit-external");
+        Assert.StartsWith("application/json", request.ContentType, StringComparison.Ordinal);
+        using var json = JsonDocument.Parse(request.Body);
+        Assert.Equal("hysteria2", json.RootElement.GetProperty("type").GetString());
+        Assert.Equal("router-exit-external", json.RootElement.GetProperty("tag").GetString());
+        Assert.Equal("proxy.test", json.RootElement.GetProperty("server").GetString());
     }
 
     [Theory]
