@@ -134,7 +134,15 @@
     public async ValueTask DisposeAsync()
     {
         if (_clipboardModule is not null)
-            await _clipboardModule.DisposeAsync();
+        {
+            try
+            {
+                await _clipboardModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+        }
     }
 
 }

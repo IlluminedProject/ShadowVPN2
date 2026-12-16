@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using ShadowVPN2.Contracts.Networking;
@@ -12,7 +14,7 @@ public static class SubscriptionLinkBuilder {
         var builder = new ConfigBuilder()
             .AddSection("Interface")
             .Add("PrivateKey", connection.PrivateKey)
-            .Add("Address", $"{connection.AssignedIp}/32")
+            .Add("Address", FormatWireGuardAddress(connection.AssignedIp))
             .Add("MTU", connection.Mtu);
 
         builder
@@ -37,7 +39,7 @@ public static class SubscriptionLinkBuilder {
             .AddSection("Peer")
             .Add("PublicKey", connection.ServerPublicKey)
             .Add("Endpoint", connection.ServerAddress.ToAddress(connection.ServerPort).FormatWithPort())
-            .Add("AllowedIPs", "0.0.0.0/0")
+            .Add("AllowedIPs", "0.0.0.0/0, ::/0")
             .Add("PersistentKeepalive", 25)
             .Build();
     }
@@ -94,6 +96,7 @@ public static class SubscriptionLinkBuilder {
                 ObfsType = hysteria2.ObfsType,
                 ObfsPassword = hysteria2.ObfsPassword,
                 Sni = hysteria2.Sni,
+                Insecure = hysteria2.Insecure,
                 PinSha256 = hysteria2.PinSha256
             },
             NaiveProxyConnectionInfo naiveProxy => new NaiveProxyConnectionInfo {
@@ -108,6 +111,15 @@ public static class SubscriptionLinkBuilder {
             },
             _ => throw new InvalidOperationException("Unsupported connection type")
         };
+    }
+
+    private static string FormatWireGuardAddress(string address) {
+        if (address.Contains('/', StringComparison.Ordinal))
+            return address;
+
+        return IPAddress.TryParse(address, out var ipAddress) && ipAddress.AddressFamily == AddressFamily.InterNetworkV6
+            ? $"{address}/128"
+            : $"{address}/32";
     }
 
     private static WireGuardConnectionInfo CopyWireGuard(WireGuardConnectionInfo source, HostName address, int port,

@@ -46,7 +46,8 @@ public sealed class SubscriptionLinkBuilderTests {
         var connection = new Hysteria2ConnectionInfo {
             ServerAddress = HostName.Parse("2001:db8::1"),
             PortBinding = new PortBinding(20000, 30000),
-            Password = "password"
+            Password = "password",
+            Insecure = true
         };
 
         var link = SubscriptionLinkBuilder.CreateHysteria2ShareUrl(connection, "device");
@@ -57,6 +58,7 @@ public sealed class SubscriptionLinkBuilderTests {
         QueryHelpers.ParseQuery(uri.Query)["mport"].ToString()
             .Should().Be("20000-30000");
         local.PortBinding.Should().Be(new PortBinding(9000));
+        local.Insecure.Should().BeTrue();
         connection.PortBinding.Should().Be(new PortBinding(20000, 30000));
     }
 
@@ -187,7 +189,7 @@ public sealed class SubscriptionLinkBuilderTests {
             "[Interface]", "PrivateKey = private-key", "Address = 10.0.0.2/32", "MTU = 1408", "Jc = 2",
             "Jmin = 10", "Jmax = 50", "S1 = 34", "S2 = 84", "S3 = 20", "S4 = 23", "H1 = 264548",
             "H2 = 859751", "H3 = 897465", "H4 = 859745", "[Peer]", "PublicKey = public-key",
-            "Endpoint = vpn.example.com:51820", "AllowedIPs = 0.0.0.0/0", "PersistentKeepalive = 25");
+            "Endpoint = vpn.example.com:51820", "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25");
     }
 
     [Theory]
@@ -205,7 +207,7 @@ public sealed class SubscriptionLinkBuilderTests {
         config.Should().Be(string.Join(Environment.NewLine,
             "[Interface]", "PrivateKey = private-key", "Address = 10.0.0.2/32", "MTU = 1408", "",
             "[Peer]", "PublicKey = public-key", "Endpoint = vpn.example.com:51820",
-            "AllowedIPs = 0.0.0.0/0", "PersistentKeepalive = 25", ""));
+            "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25", ""));
     }
 
     [Fact]
@@ -224,7 +226,7 @@ public sealed class SubscriptionLinkBuilderTests {
             "[Interface]", "PrivateKey = private-key", "Address = 10.0.0.2/32", "MTU = 1408",
             "Jc = 0", "Jmax = 0", "S1 = 0", "S3 = 0", "H1 = 0", "I3 = <b 0x01>", "",
             "[Peer]", "PublicKey = public-key", "Endpoint = vpn.example.com:51820",
-            "AllowedIPs = 0.0.0.0/0", "PersistentKeepalive = 25", ""));
+            "AllowedIPs = 0.0.0.0/0, ::/0", "PersistentKeepalive = 25", ""));
     }
 
     [Fact]

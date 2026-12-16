@@ -1,22 +1,24 @@
+@inject NavigationManager Navigation
+
 <nav aria-label="Application settings">
 <ul class="nav nav-tabs mb-4">
     <li class="nav-item">
-        <NavLink class="nav-link" href="/admin/settings/auth">Authorization</NavLink>
+        <NavLink class="nav-link" href="@(Navigation.BaseUri + "admin/settings/auth")">Authorization</NavLink>
     </li>
     <li class="nav-item">
-        <NavLink class="nav-link" href="/admin/settings/certificates">Certificates</NavLink>
+        <NavLink class="nav-link" href="@(Navigation.BaseUri + "admin/settings/certificates")">Certificates</NavLink>
     </li>
     <li class="nav-item">
-        <NavLink class="nav-link" href="/admin/settings/cluster">Cluster</NavLink>
+        <NavLink class="nav-link" href="@(Navigation.BaseUri + "admin/settings/cluster")">Cluster</NavLink>
     </li>
     <li class="nav-item">
-        <NavLink class="nav-link" href="/admin/settings/public-site">Public site</NavLink>
+        <NavLink class="nav-link" href="@(Navigation.BaseUri + "admin/settings/public-site")">Public site</NavLink>
     </li>
     <li class="nav-item">
-        <NavLink class="nav-link" href="/admin/router">Router</NavLink>
+        <NavLink class="nav-link" href="@(Navigation.BaseUri + "admin/router")">Router</NavLink>
     </li>
     <li class="nav-item">
-        <NavLink class="nav-link" href="/admin/updates">Updates</NavLink>
+        <NavLink class="nav-link" href="@(Navigation.BaseUri + "admin/updates")">Updates</NavLink>
     </li>
 </ul>
 </nav>

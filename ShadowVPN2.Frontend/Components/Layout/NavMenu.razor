@@ -58,7 +58,7 @@
                     </NavLink>
                 </div>
                 <div class="nav-item px-3">
-                    <form action="/api/auth/logout" method="post">
+                    <form action="@(NavigationManager.BaseUri + "api/auth/logout")" method="post">
                         <AntiforgeryToken/>
                         <input type="hidden" name="ReturnUrl" value="@_currentUrl"/>
                         <button type="submit" class="nav-link">

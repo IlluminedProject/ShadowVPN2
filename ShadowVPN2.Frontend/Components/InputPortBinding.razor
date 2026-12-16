@@ -5,7 +5,7 @@
     <input @attributes="AdditionalAttributes" name="@NameAttributeValue" class="@CssClass"
            aria-invalid="@(EditContext.GetValidationMessages(FieldIdentifier).Any() ? "true" : null)"
            @bind="CurrentValueAsString" @bind:event="oninput"/>
-    @if (!CurrentValueAsString.Contains('-', StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(CurrentValueAsString))
+    @if (!string.IsNullOrWhiteSpace(CurrentValueAsString) && !CurrentValueAsString.Contains('-', StringComparison.Ordinal))
     {
         <span class="port-binding-hint" aria-hidden="true"><span
                     class="port-binding-measure">@CurrentValueAsString</span>-@CurrentValueAsString</span>

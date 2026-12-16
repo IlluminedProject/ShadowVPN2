@@ -14,24 +14,24 @@ else
         <div class="row g-4">
             <div class="col-lg-3">
                 <nav class="nav flex-column app-subnav" aria-label="Account settings">
-                    <NavLink class="nav-link" href="/Account/Manage" Match="NavLinkMatch.All">Profile</NavLink>
+                    <NavLink class="nav-link" href="@(Navigation.BaseUri + "Account/Manage")" Match="NavLinkMatch.All">Profile</NavLink>
                     @if (_options.LocalLoginEnabled)
                     {
-                        <NavLink class="nav-link" href="/Account/Manage/Email">Email</NavLink>
-                        <NavLink class="nav-link" href="/Account/Manage/ChangePassword">Password</NavLink>
+                        <NavLink class="nav-link" href="@(Navigation.BaseUri + "Account/Manage/Email")">Email</NavLink>
+                        <NavLink class="nav-link" href="@(Navigation.BaseUri + "Account/Manage/ChangePassword")">Password</NavLink>
                     }
                     @if (_options.ExternalProviders.Count > 0)
                     {
-                        <NavLink class="nav-link" href="/Account/Manage/ExternalLogins">External logins</NavLink>
+                        <NavLink class="nav-link" href="@(Navigation.BaseUri + "Account/Manage/ExternalLogins")">External logins</NavLink>
                     }
                     @if (_options.LocalLoginEnabled)
                     {
-                        <NavLink class="nav-link" href="/Account/Manage/TwoFactorAuthentication">Two-factor
+                        <NavLink class="nav-link" href="@(Navigation.BaseUri + "Account/Manage/TwoFactorAuthentication")">Two-factor
                             authentication
                         </NavLink>
-                        <NavLink class="nav-link" href="/Account/Manage/Passkeys">Passkeys</NavLink>
+                        <NavLink class="nav-link" href="@(Navigation.BaseUri + "Account/Manage/Passkeys")">Passkeys</NavLink>
                     }
-                    <NavLink class="nav-link" href="/Account/Manage/PersonalData">Personal data</NavLink>
+                    <NavLink class="nav-link" href="@(Navigation.BaseUri + "Account/Manage/PersonalData")">Personal data</NavLink>
                 </nav>
             </div>
             <div class="col-lg-9">
@@ -58,8 +58,8 @@ else
     {
         get
         {
-            var path = new Uri(Navigation.Uri).AbsolutePath.TrimEnd('/');
-            return path.Split('/').ElementAtOrDefault(3)?.ToLowerInvariant() is
+            var path = Navigation.ToBaseRelativePath(Navigation.Uri).TrimEnd('/');
+            return path.Split('/').ElementAtOrDefault(2)?.ToLowerInvariant() is
                     "email" or "changepassword" or "setpassword" or "twofactorauthentication" or
                     "enableauthenticator" or "disable2fa" or "resetauthenticator" or
                     "generaterecoverycodes" or "passkeys" or "renamepasskey";

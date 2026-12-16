@@ -27,6 +27,12 @@ public sealed class InputUInt32 : InputBase<uint?> {
 
     protected override bool TryParseValueFromString(string? value, out uint? result,
         [NotNullWhen(false)] out string? validationErrorMessage) {
+        if (string.IsNullOrWhiteSpace(value)) {
+            result = null;
+            validationErrorMessage = null;
+            return true;
+        }
+
         if (uint.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) {
             result = parsed;
             validationErrorMessage = null;
