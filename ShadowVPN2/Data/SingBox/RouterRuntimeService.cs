@@ -143,6 +143,13 @@ public sealed class RouterRuntimeService(
                 var tag = compiled.ExitOutboundTags[exitId];
                 if (tag == RouterRouteCompiler.LocalTag || exitStatus.ContainsKey(exitId)) continue;
                 var relevantProbes = probes.Where(probe => probe.Key.Tag == tag).ToArray();
+                if (relevantProbes.Length == 0) {
+                    exitStatus[exitId] = new RouterExitStatus {
+                        ExitId = exitId, Available = false, DelayMilliseconds = null
+                    };
+                    continue;
+                }
+
                 var availableMonitor = relevantProbes.Select(probe => probe.Value)
                     .FirstOrDefault(monitor => monitor.IsHealthy);
                 var monitor = availableMonitor ?? relevantProbes.Select(probe => probe.Value).First();
