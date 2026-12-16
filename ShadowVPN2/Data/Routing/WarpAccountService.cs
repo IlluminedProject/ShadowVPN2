@@ -1,4 +1,6 @@
+using System.Security.Cryptography;
 using System.Text.Json;
+
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Entities.Routing;
@@ -78,7 +80,7 @@ public sealed class WarpAccountService(IDocumentStore documentStore) {
                 throw new ArgumentException("WARP Scout masque field must contain an object", nameof(json));
 
             account.MasquePrivateKey = GetRequiredString(masque, "private_key");
-            account.MasquePeerPublicKey = GetRequiredString(masque, "peer_public_key");
+            account.MasquePeerPublicKey = NormalizeMasquePublicKey(GetRequiredString(masque, "peer_public_key"));
             account.MasqueIpv4 = GetRequiredString(masque, "ipv4");
             account.MasqueIpv6 = GetRequiredString(masque, "ipv6");
         }
@@ -92,8 +94,12 @@ public sealed class WarpAccountService(IDocumentStore documentStore) {
         var accounts = await session.LoadAsync<EntityWarpAccount>(accountIds.Select(GetDocumentId), cancellationToken);
         var result = new Dictionary<Guid, EntityWarpAccount>(accounts.Count);
         foreach (var account in accounts.Values) {
-            if (account is not null)
+            if (account is not null) {
+                account.MasquePeerPublicKey = account.MasquePeerPublicKey is null
+                    ? null
+                    : NormalizeMasquePublicKey(account.MasquePeerPublicKey);
                 result.TryAdd(GetAccountId(account.Id), account);
+            }
         }
 
         return result;
@@ -104,6 +110,36 @@ public sealed class WarpAccountService(IDocumentStore documentStore) {
             string.IsNullOrWhiteSpace(property.GetString()))
             throw new ArgumentException($"WARP Scout account JSON is missing required field '{propertyName}'");
         return property.GetString()!;
+    }
+
+    private static string NormalizeMasquePublicKey(string publicKey) {
+        var value = publicKey.Trim();
+        const string begin = "-----BEGIN PUBLIC KEY-----";
+        const string end = "-----END PUBLIC KEY-----";
+        if (!value.StartsWith(begin, StringComparison.Ordinal)) return value;
+        if (!value.EndsWith(end, StringComparison.Ordinal))
+            throw new ArgumentException("WARP Scout MASQUE peer_public_key contains an invalid PEM public key");
+
+        var payload = value[begin.Length..^end.Length];
+        var compact = string.Concat(payload.Where(c => !char.IsWhiteSpace(c)));
+        byte[] der;
+        try {
+            der = Convert.FromBase64String(compact);
+        }
+        catch (FormatException exception) {
+            throw new ArgumentException("WARP Scout MASQUE peer_public_key contains invalid PEM base64", exception);
+        }
+
+        try {
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportSubjectPublicKeyInfo(der, out var bytesRead);
+            if (bytesRead != der.Length)
+                throw new ArgumentException("WARP Scout MASQUE peer_public_key contains trailing data");
+            return Convert.ToBase64String(der);
+        }
+        catch (CryptographicException exception) {
+            throw new ArgumentException("WARP Scout MASQUE peer_public_key must contain a valid ECDSA SubjectPublicKeyInfo", exception);
+        }
     }
 
     private static byte[]? GetReserved(JsonElement root) {
