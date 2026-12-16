@@ -1,6 +1,7 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="AwesomeAssertions" Version="9.6.0"/>
@@ -14,6 +15,7 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.0"/>
     <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.1"/>
     <PackageVersion Include="Microsoft.Extensions.Resilience" Version="10.8.0"/>
+    <PackageVersion Include="Microsoft.Extensions.Validation" Version="10.0.16"/>
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.12.0"/>
     <PackageVersion Include="OpenIddict.Client" Version="7.10.1"/>
     <PackageVersion Include="OpenIddict.Client.SystemNetHttp" Version="7.7.0"/>
