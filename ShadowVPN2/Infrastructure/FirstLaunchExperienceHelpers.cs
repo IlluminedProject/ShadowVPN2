@@ -136,9 +136,10 @@ public static class FirstLaunchExperienceHelpers {
         await FinishJoin(token, connectedTo, httpClient);
 
         var adminClient = services.GetRequiredService<RavenDbClusterAdminClient>();
-        var nodeTag = ClusterService.GetNodeTag(token.NodeNumber);
+        var nodeAddress = $"https://100.64.0.{token.NodeNumber + 10}:8888";
         _logger.Information("Waiting for cluster membership");
-        await adminClient.WaitForClusterMembershipAsync(nodeTag);
+        var nodeTag = await adminClient.WaitForClusterMembershipAsync(nodeAddress);
+        _logger.Information("RavenDB assigned node tag {NodeTag}", nodeTag);
         _logger.Information("Adding database node");
         await adminClient.AddDatabaseNodeAsync(documentStore.Database, nodeTag);
         await WaitRavenDbReplication(documentStore, nodeTag);
