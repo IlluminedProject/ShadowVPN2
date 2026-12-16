@@ -83,18 +83,15 @@ public sealed class RavenDbClusterAdminClient(
 
     public async Task WaitForClusterMembershipAsync(string nodeTag,
         CancellationToken cancellationToken = default) {
-        for (var attempt = 0; attempt < 60; attempt++) {
+        while (true) {
+            cancellationToken.ThrowIfCancellationRequested();
             var topology = await documentStore.Maintenance.Server.SendAsync(
                 new GetClusterTopologyOperation(), cancellationToken);
-            if (topology.Topology.Members.ContainsKey(nodeTag) && !string.IsNullOrEmpty(topology.Leader))
+            if (topology.Topology.Members.ContainsKey(nodeTag))
                 return;
 
-            logger.LogInformation("Waiting for RavenDB cluster membership for node {NodeTag}, retry {Retry}",
-                nodeTag, attempt + 1);
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
         }
-
-        throw new TimeoutException($"RavenDB node {nodeTag} did not become a cluster member.");
     }
 
     public async Task AddDatabaseNodeAsync(string databaseName, string nodeTag,

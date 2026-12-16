@@ -137,7 +137,9 @@ public static class FirstLaunchExperienceHelpers {
 
         var adminClient = services.GetRequiredService<RavenDbClusterAdminClient>();
         var nodeTag = ClusterService.GetNodeTag(token.NodeNumber);
+        _logger.Information("Waiting for cluster membership");
         await adminClient.WaitForClusterMembershipAsync(nodeTag);
+        _logger.Information("Adding database node");
         await adminClient.AddDatabaseNodeAsync(documentStore.Database, nodeTag);
         await WaitRavenDbReplication(documentStore, nodeTag);
 
