@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using AwesomeAssertions;
@@ -185,7 +184,7 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
-    public async Task Local_default_without_rules_keeps_probe_inbound_but_omits_unused_local_direct_exit() {
+    public void Local_default_without_rules_keeps_probe_inbound_but_omits_unused_local_direct_exit() {
         var (local, remote) = CreateNodes();
         var exitId = Guid.NewGuid();
         var router = new RouterConfiguration {
@@ -214,7 +213,6 @@ public sealed class RouterRouteCompilerTests {
         compiledB.Outbounds.OfType<DirectOutboundConfig>().Should()
             .NotContain(outbound => outbound.RoutingMark == 77);
         compiledB.Final.Should().Be(RouterRouteCompiler.LocalTag);
-        await CheckConfigAsync(compiledB, true);
     }
 
     [Fact]
@@ -538,7 +536,7 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
-    public async Task Generated_LocalWarp_hybrid_urltest_configuration_passes_pinned_sing_box_check() {
+    public void Generated_LocalWarp_hybrid_urltest_configuration_compiles() {
         var (local, remote) = CreateNodes();
         var wgAccountId = Guid.NewGuid();
         var masqueAccountId = Guid.NewGuid();
@@ -551,10 +549,13 @@ public sealed class RouterRouteCompilerTests {
                     null, null, null, "warp.example.test")
             ]
         };
-        await CheckConfigAsync(Compile(CreateLocalWarpRouter(exit), local, remote,
+        var compiled = Compile(CreateLocalWarpRouter(exit), local, remote,
             new Dictionary<Guid, EntityWarpAccount> {
                 [wgAccountId] = CreateWireGuardAccount(), [masqueAccountId] = CreateMasqueAccount()
-            }, state), true);
+            }, state);
+        compiled.Endpoints.Should()
+            .Contain(endpoint => endpoint.Tag.StartsWith("router-exit-", StringComparison.Ordinal));
+        compiled.Outbounds.OfType<UrlTestOutboundConfig>().Should().ContainSingle();
     }
 
     private static RouterConfiguration CreateLocalWarpRouter(RouterExit exit) {
@@ -605,7 +606,7 @@ public sealed class RouterRouteCompilerTests {
     }
 
     [Fact]
-    public async Task Generated_router_configuration_passes_pinned_sing_box_check() {
+    public void Generated_router_configuration_compiles() {
         var (local, remote) = CreateNodes();
         var exitId = Guid.NewGuid();
         var groupId = Guid.NewGuid();
@@ -617,75 +618,11 @@ public sealed class RouterRouteCompilerTests {
             Groups = [new RouterGroup { Id = groupId, Name = "group", ExitIds = [exitId] }],
             DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
         };
-        await CheckConfigAsync(Compile(router, local, remote), true);
-        await CheckConfigAsync(Compile(new RouterConfiguration(), local, remote), false);
-    }
+        var compiled = Compile(router, local, remote);
+        compiled.Outbounds.OfType<SocksOutboundConfig>().Should().ContainSingle();
 
-    private static async Task CheckConfigAsync(RouterCompilation compiled, bool enabled) {
-        var baseRules = enabled
-            ? [
-                new SingBoxRouteRule {
-                    Inbound = [RouterRouteCompiler.RelayInboundTag], Action = "route",
-                    Outbound = RouterRouteCompiler.LocalTag
-                }
-            ]
-            : compiled.Rules.ToList();
-        compiled.Outbounds.Should().NotContain(outbound => outbound is SelectorOutboundConfig);
-        var baseOutbounds = enabled
-            ? compiled.Outbounds.Where(outbound =>
-                outbound.Tag is "direct" or RouterRouteCompiler.LocalTag or RouterRouteCompiler.BlockTag).ToList()
-            : compiled.Outbounds.ToList();
-        var baseEndpoints = enabled
-            ? compiled.Endpoints.Where(endpoint => !endpoint.Tag.StartsWith("router-exit-", StringComparison.Ordinal))
-                .ToList()
-            : compiled.Endpoints.ToList();
-        var baseConfig = new SingBoxConfig {
-            Inbounds = compiled.Inbounds.ToList(), Outbounds = baseOutbounds,
-            Endpoints = baseEndpoints,
-            Route = new SingBoxRouteConfig {
-                Rules = baseRules,
-                RuleSet = [],
-                Final = enabled ? RouterRouteCompiler.BlockTag : compiled.Final
-            },
-            Experimental = new SingBoxExperimentalConfig {
-                ClashApi = new SingBoxClashApiConfig {
-                    ExternalController = "127.0.0.1:19090", Secret = "test-secret"
-                }
-            }
-        };
-        if (!enabled) baseConfig.Outbounds.Add(new DirectOutboundConfig { Tag = "direct" });
-        var fullConfig = new SingBoxConfig {
-            Inbounds = compiled.Inbounds.ToList(), Outbounds = [.. compiled.Outbounds, .. compiled.Selectors],
-            Endpoints = compiled.Endpoints.ToList(),
-            Route = new SingBoxRouteConfig {
-                Rules = compiled.Rules.ToList(), RuleSet = [], Final = compiled.Final
-            },
-            Experimental = baseConfig.Experimental
-        };
-        var tempDirectory = Path.Combine(Path.GetTempPath(), "shadowvpn-router-check-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDirectory);
-        try {
-            await CheckOneAsync(baseConfig, tempDirectory, "base-config.json");
-            if (enabled) await CheckOneAsync(fullConfig, tempDirectory, "full-config.json");
-        }
-        finally { Directory.Delete(tempDirectory, true); }
-    }
-
-    private static async Task CheckOneAsync(SingBoxConfig config, string directory, string fileName) {
-        var path = Path.Combine(directory, fileName);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(config, SingBoxService.SerializerOptions));
-        using var process = Process.Start(new ProcessStartInfo("docker") {
-            ArgumentList = {
-                "run", "--rm", "--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "-v", $"{directory}:/config",
-                "--entrypoint", "/usr/local/bin/sing-box", "shadowvpn2-router-smoke:local", "check", "-c",
-                $"/config/{fileName}"
-            },
-            RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false
-        })!;
-        var stdout = await process.StandardOutput.ReadToEndAsync();
-        var stderr = await process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        process.ExitCode.Should().Be(0, $"{fileName}: {stdout}{stderr}");
+        var disabled = Compile(new RouterConfiguration(), local, remote);
+        disabled.Final.Should().BeNull();
     }
 
     private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,

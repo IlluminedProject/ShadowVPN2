@@ -66,7 +66,7 @@ public sealed class WarpScoutRunnerTests : IDisposable {
     public async Task Empty_done_scan_is_accepted_with_nonzero_exit() {
         var runner = await CreateRunnerAsync("""
                                              printf '%s' "$PWD" > "$suite/workspace"
-                                             printf '%s\\n' '{"event":"done","result":{"version":1,"working":[],"torn":[{"ip":"198.51.100.7","port":2408}]}}'
+                                             printf '%s\n' '{"event":"done","result":{"version":1,"working":[],"torn":[{"ip":"198.51.100.7","port":2408}]}}'
                                              exit 1
                                              """);
         var events = new List<WarpScanEvent>();
