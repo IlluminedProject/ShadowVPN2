@@ -80,6 +80,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY --parents */*.csproj ./
+COPY ["Directory.Packages.props", "."]
 COPY ["docker-compose.ghcr.yml", "."]
 RUN --mount=type=cache,id=shadowvpn2-nuget,target=/root/.nuget/packages \
     dotnet restore "ShadowVPN2/ShadowVPN2.csproj" -r linux-x64
@@ -113,6 +114,7 @@ FROM development AS debug
 ARG BUILD_CONFIGURATION=Debug
 WORKDIR /src
 COPY --parents */*.csproj ./
+COPY ["Directory.Packages.props", "."]
 RUN --mount=type=cache,id=shadowvpn2-debug-nuget,target=/root/.nuget/packages \
     dotnet restore "ShadowVPN2/ShadowVPN2.csproj"
 COPY . .
