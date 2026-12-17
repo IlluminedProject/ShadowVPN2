@@ -22,6 +22,7 @@ using ShadowVPN2.Infrastructure.Configurations;
 using ShadowVPN2.Infrastructure.Middleware;
 using ShadowVPN2.Infrastructure.RavenDb;
 using ShadowVPN2.Infrastructure.RavenDb.Configurations;
+using ShadowVPN2.Infrastructure.RavenDb.RavenEmbedded;
 using IdentityRole = Raven.Identity.IdentityRole;
 
 namespace ShadowVPN2.Infrastructure;
@@ -32,10 +33,18 @@ public static class ServiceExtensions {
         builder.Services.AddSingleton<IDocumentStore>(services => {
             var localConfiguration = services.GetRequiredService<IOptions<LocalConfiguration>>().Value;
             var joinState = services.GetRequiredService<JoinStartupState>();
+            var processMonitor = new RavenDbProcessMonitor(
+                services.GetRequiredService<IHostApplicationLifetime>(),
+                services.GetRequiredService<ILogger<RavenDbProcessMonitor>>());
+
+            EmbeddedServer.Instance.ServerProcessExited += processMonitor.OnServerProcessExited;
+            services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopped.Register(() =>
+                EmbeddedServer.Instance.ServerProcessExited -= processMonitor.OnServerProcessExited);
+
             var certificatePath =
                 joinState.TemporaryCertificatePath ?? LocalConfiguration.CertificatePfxPath.ToString();
             var nodeNumber = joinState.IsJoining ? joinState.TemporaryNodeNumber : localConfiguration.NodeNumber;
-            return RavenDbInitializer.Initialize(certificatePath, nodeNumber,
+            var store = RavenDbInitializer.Initialize(certificatePath, nodeNumber,
                 services.GetRequiredService<IOptions<RavenDbOptions>>().Value,
                 (DataUtils.DataFolder / "ravendb").ToString(), joinState.IsJoining,
                 (joinState.IsJoining
@@ -43,6 +52,9 @@ public static class ServiceExtensions {
                     : AsyncHelpers.RunSync(() => PeerCertificateTrustService.LoadAsync()))
                 .Select(peer => peer.CertificatePem),
                 serializer => serializer.Converters.Add(new PortBindingRavenJsonConverter()));
+
+            processMonitor.MarkStartupComplete();
+            return store;
         });
         builder.Services.AddScoped<IAsyncDocumentSession>(sp =>
             sp.GetRequiredService<IDocumentStore>().OpenAsyncSession());
