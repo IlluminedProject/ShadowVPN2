@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Networking;
+using ShadowVPN2.Entities;
 using ShadowVPN2.Exceptions;
 using ShadowVPN2.Infrastructure.Configurations;
 using ShadowVPN2.Infrastructure.Containers.Registry;
@@ -130,6 +131,22 @@ public sealed class ApplicationUpdateService(
             result.UpdateAvailable = !digests.Contains(remote.Digest, StringComparer.Ordinal) &&
                                      (remote.PlatformDigest is null ||
                                       !digests.Contains(remote.PlatformDigest, StringComparer.Ordinal));
+
+            if (!result.UpdateAvailable) {
+                using var session = documentStore.OpenAsyncSession();
+                var nodes = await session.Query<EntityClusterNode>().ToListAsync();
+                var runtimeStates = await session.LoadAsync<EntityNodeRuntimeState>(
+                    nodes.Select(node => NodeStatusReporter.GetStateId(node.NodeId)));
+                var targetDigests = remote.PlatformDigest is null
+                    ? new[] { remote.Digest }
+                    : new[] { remote.Digest, remote.PlatformDigest };
+                var now = DateTimeOffset.UtcNow;
+                result.UpdateAvailable = nodes.Any(node =>
+                    runtimeStates.TryGetValue(NodeStatusReporter.GetStateId(node.NodeId), out var runtime) &&
+                    runtime is not null && now - runtime.HeartbeatAt <= TimeSpan.FromSeconds(90) &&
+                    runtime.Metadata.ContainerImageDigest is { } digest &&
+                    !targetDigests.Contains(digest, StringComparer.Ordinal));
+            }
         }
         catch (Exception exception) when (exception is SocketException or IOException or HttpRequestException or
                                               OperationCanceledException or InvalidOperationException or JsonException
