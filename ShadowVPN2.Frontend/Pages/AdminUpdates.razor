@@ -1,8 +1,9 @@
 @page "/admin/updates"
-@using System.Net
-@using ShadowVPN2.Contracts.Infrastructure.Extensions
 @rendermode InteractiveServer
 @attribute [Authorize(Policy = "Settings.View")]
+@using System.Net
+@using ShadowVPN2.Contracts.Infrastructure.Extensions
+@implements IAsyncDisposable
 @inject IApplicationUpdateService Updates
 @inject ILogger<AdminUpdates> Logger
 
@@ -49,10 +50,16 @@ else
             <dl class="app-details">
                 <dt>Configured image</dt>
                 <dd><code class="text-break">@(_availability.ImageReference ?? "Not configured")</code></dd>
-                <dt>Current digest</dt>
-                <dd><code class="text-break">@(_availability.CurrentDigest ?? "Unknown")</code></dd>
-                <dt>Available digest</dt>
-                <dd><code class="text-break">@(_availability.AvailableDigest ?? "None")</code></dd>
+                <dt>Current image</dt>
+                <dd>
+                    <UpdateImageLabel Digest="@_availability.CurrentDigest"
+                                      ShaTag="@ImageTag(_availability.CurrentDigest)"/>
+                </dd>
+                <dt>Available image</dt>
+                <dd>
+                    <UpdateImageLabel Digest="@_availability.AvailableDigest"
+                                      ShaTag="@ImageTag(_availability.AvailableDigest)" EmptyText="None"/>
+                </dd>
                 <dt>Last checked</dt>
                 <dd>@FormatTimestamp(_availability.CheckedAt)</dd>
             </dl>
@@ -82,8 +89,10 @@ else
             <dl class="app-details">
                 <dt>Operation</dt>
                 <dd><code>@_status.Id</code></dd>
-                <dt>Image digest</dt>
-                <dd><code class="text-break">@_status.ImageDigest</code></dd>
+                <dt>Target image</dt>
+                <dd>
+                    <UpdateImageLabel Digest="@_status.ImageDigest" ShaTag="@ImageTag(_status.ImageDigest)"/>
+                </dd>
                 <dt>Status</dt>
                 <dd><span class="badge text-bg-secondary">@_status.Status</span></dd>
                 @if (CurrentNode is { } currentNode)
@@ -130,7 +139,10 @@ else
                                         <span>@node.Status</span>
                                     </span>
                                 </td>
-                                <td><code class="text-break">@(node.CurrentImageDigest ?? "Unknown")</code></td>
+                                <td>
+                                    <UpdateImageLabel Digest="@node.CurrentImageDigest"
+                                                      ShaTag="@ImageTag(node.CurrentImageDigest)"/>
+                                </td>
                             </tr>
                             @if (!string.IsNullOrWhiteSpace(node.Error))
                             {
@@ -190,7 +202,7 @@ else
                 <table class="table table-sm align-middle">
                     <thead>
                     <tr>
-                        <th scope="col">Digest</th>
+                        <th scope="col">Image</th>
                         <th scope="col">Installed</th>
                     </tr>
                     </thead>
@@ -198,7 +210,9 @@ else
                     @foreach (var update in _history)
                     {
                         <tr>
-                            <td><code class="text-break">@update.ImageDigest</code></td>
+                            <td>
+                                <UpdateImageLabel Digest="@update.ImageDigest" ShaTag="@ImageTag(update.ImageDigest)"/>
+                            </td>
                             <td>@((update.CompletedAt ?? update.StartedAt).ToLocalTime().ToString("g"))</td>
                         </tr>
                     }
@@ -218,6 +232,9 @@ else
     private bool _busy;
     private bool _checking;
     private IReadOnlyList<ApplicationUpdateHistoryResponse>? _history;
+    private readonly Dictionary<string, string> _imageTags = new(StringComparer.Ordinal);
+    private Task? _imageTagLoading;
+    private bool _imageTagLoadRequested;
     private string? _historyError;
     private string? _error;
 
@@ -227,6 +244,7 @@ else
         await LoadStatusAsync();
         await LoadHistoryAsync();
         _loading = false;
+        RequestImageTagLoad();
         if (IsActive(_status))
             StartPolling();
     }
@@ -254,6 +272,7 @@ else
         try
         {
             _availability = await Updates.CheckAsync(_cancellation.Token, true);
+            RequestImageTagLoad();
         }
         catch (ApplicationServiceException ex)
         {
@@ -307,6 +326,7 @@ else
         try
         {
             _status = await Updates.StartAsync(true, _cancellation.Token);
+            RequestImageTagLoad();
             StartPolling();
         }
         catch (ApplicationServiceException ex)
@@ -333,6 +353,7 @@ else
         try
         {
             _status = await Updates.CancelAsync(_status.Id, _cancellation.Token);
+            RequestImageTagLoad();
         }
         catch (ApplicationServiceException ex)
         {
@@ -363,6 +384,7 @@ else
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
                 _status = await Updates.GetStatusAsync(cancellationToken);
+                RequestImageTagLoad();
                 await InvokeAsync(StateHasChanged);
             }
 
@@ -370,6 +392,7 @@ else
             {
                 _availability = await Updates.CheckAsync(cancellationToken);
                 await LoadHistoryAsync();
+                RequestImageTagLoad();
                 await InvokeAsync(StateHasChanged);
             }
         }
@@ -390,6 +413,67 @@ else
         }
     }
 
+
+    private void RequestImageTagLoad()
+    {
+        _imageTagLoadRequested = true;
+        if (_imageTagLoading is { IsCompleted: false }) return;
+        _imageTagLoading = LoadImageTagsInBackgroundAsync(_cancellation.Token);
+    }
+
+    private async Task LoadImageTagsInBackgroundAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            do
+            {
+                _imageTagLoadRequested = false;
+                await LoadImageTagsAsync(cancellationToken);
+            } while (_imageTagLoadRequested && !cancellationToken.IsCancellationRequested);
+
+            if (!cancellationToken.IsCancellationRequested)
+                await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            await DispatchExceptionAsync(exception);
+        }
+        finally
+        {
+            _imageTagLoading = null;
+            if (_imageTagLoadRequested && !cancellationToken.IsCancellationRequested)
+                RequestImageTagLoad();
+        }
+    }
+
+    private async Task LoadImageTagsAsync(CancellationToken cancellationToken)
+    {
+        var digests = new[] { _availability?.CurrentDigest, _availability?.AvailableDigest, _status?.ImageDigest }
+            .Concat(_status?.Nodes.Select(node => node.CurrentImageDigest) ?? [])
+            .Concat(_history?.Select(update => update.ImageDigest) ?? [])
+            .OfType<string>()
+            .Where(digest => !_imageTags.ContainsKey(digest))
+            .ToArray();
+        if (digests.Length == 0) return;
+
+        try
+        {
+            foreach (var (digest, tag) in await Updates.GetImageTagsAsync(digests, cancellationToken))
+                _imageTags[digest] = tag;
+        }
+        catch (ApplicationServiceException ex) when (ex.StatusCode == HttpStatusCode.Forbidden)
+        {
+            Logger.LogDebug(ex, "Could not load application image tags");
+        }
+    }
+
+    private string? ImageTag(string? digest)
+    {
+        return digest is null ? null : _imageTags.GetValueOrDefault(digest);
+    }
 
     private bool CanStartUpdate => _availability?.UpdateAvailable == true && !IsActive(_status);
     private ClusterUpdateNodeResponse? CurrentNode => _status?.Status == ClusterUpdateStatus.Running
@@ -422,6 +506,8 @@ else
             await _cancellation.CancelAsync();
             if (_polling is not null)
                 await _polling;
+            if (_imageTagLoading is not null)
+                await _imageTagLoading;
         }
         finally
         {

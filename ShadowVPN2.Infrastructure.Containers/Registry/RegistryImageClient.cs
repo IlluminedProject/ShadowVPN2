@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Infrastructure.Containers.Registry.Models;
 
@@ -14,6 +15,24 @@ public sealed class RegistryImageClient(IHttpClientFactory httpClientFactory) {
     }
 
     public async Task<DateTimeOffset?> GetCreatedAsync(ImageReference reference, string digest,
+        ContainerImageInfo image, CancellationToken cancellationToken) {
+        var config = await GetConfigurationAsync(reference, digest, image, cancellationToken);
+        return config.CreatedAt;
+    }
+
+    public async Task<string?> GetShaTagAsync(ImageReference reference, string digest,
+        ContainerImageInfo image, CancellationToken cancellationToken) {
+        var config = await GetConfigurationAsync(reference, digest, image, cancellationToken);
+        if (config.Config?.Labels?.Revision is not { ValueKind: JsonValueKind.String } label ||
+            label.GetString() is not { Length: 40 } revision || !revision.All(char.IsAsciiHexDigitLower))
+            return null;
+
+        var shaTag = "sha-" + revision;
+        var taggedImage = await GetDigestAsync(reference with { Tag = shaTag }, image, cancellationToken);
+        return taggedImage.Digest == digest || taggedImage.PlatformDigest == digest ? shaTag : null;
+    }
+
+    private async Task<RegistryImageConfiguration> GetConfigurationAsync(ImageReference reference, string digest,
         ContainerImageInfo image, CancellationToken cancellationToken) {
         if (!ImageDigest.IsValid(digest))
             throw new ArgumentException("A canonical sha256 image digest is required", nameof(digest));
@@ -32,7 +51,7 @@ public sealed class RegistryImageClient(IHttpClientFactory httpClientFactory) {
             throw new InvalidOperationException("The image registry returned an invalid config digest");
         var config = await session.ReadAsync(RegistryResource.Blob, configDigest!, configDigest,
             RegistryJsonContext.Default.RegistryImageConfiguration, cancellationToken);
-        return config.Value.CreatedAt;
+        return config.Value;
     }
 
     private static string? GetPlatformDigest(RegistryManifest manifest, ContainerImageInfo image) {

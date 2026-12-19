@@ -66,6 +66,7 @@ public static class ApplicationServices {
         builder.SetupContainerValidation();
 
         builder.Services.AddContainerRegistry();
+        builder.Services.AddMemoryCache();
         builder.Services.AddScoped<HttpClient>(services => new HttpClient {
             BaseAddress = new Uri(services.GetRequiredService<NavigationManager>().BaseUri)
         });

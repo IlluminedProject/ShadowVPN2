@@ -8,6 +8,9 @@ public interface IApplicationUpdateService {
 
     Task<ClusterUpdateResponse?> GetStatusAsync(CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyDictionary<string, string>> GetImageTagsAsync(IEnumerable<string> digests,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<ApplicationUpdateHistoryResponse>>
         GetHistoryAsync(CancellationToken cancellationToken = default);
 

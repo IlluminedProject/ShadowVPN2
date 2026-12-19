@@ -250,6 +250,45 @@ public sealed class RegistryImageClientTests {
         Assert.Equal(platformDigest, result.PlatformDigest);
     }
 
+    [Theory]
+    [InlineData("\"462dfbe9a8ce67d3adb4b0b3c8de5a6c0c6c5fd8\"", true,
+        "sha-462dfbe9a8ce67d3adb4b0b3c8de5a6c0c6c5fd8")]
+    [InlineData("\"462dfbe9a8ce67d3adb4b0b3c8de5a6c0c6c5fd8\"", false, null)]
+    [InlineData("null", false, null)]
+    [InlineData("123", false, null)]
+    [InlineData("\"latest\"", false, null)]
+    public async Task GetShaTagAsync_returns_revision_tag_only_when_it_resolves_to_the_same_image(
+        string revision, bool tagMatches, string? expected) {
+        var config = "{\"config\":{\"Labels\":{\"org.opencontainers.image.revision\":" + revision + "}}}";
+        var manifest = Manifest(Digest(config));
+        var index = JsonSerializer.Serialize(new {
+            manifests = new[] {
+                new { digest = Digest(manifest), platform = new { os = "linux", architecture = "amd64" } }
+            }
+        });
+        var otherManifest = Manifest(Digest("{\\\"created\\\":\\\"different build\\\"}"));
+        var otherIndex = JsonSerializer.Serialize(new {
+            manifests = new[] {
+                new { digest = Digest(otherManifest), platform = new { os = "linux", architecture = "amd64" } }
+            }
+        });
+        using var factory = new RegistryFactory(request => {
+            var path = Uri.UnescapeDataString(request.RequestUri!.AbsolutePath);
+            if (path == $"/v2/app/manifests/{Digest(manifest)}") return Json(manifest);
+            if (path == $"/v2/app/blobs/{Digest(config)}") return Json(config);
+            if (path.StartsWith("/v2/app/manifests/sha-", StringComparison.Ordinal))
+                return Json(tagMatches ? index : otherIndex);
+            if (path.StartsWith("/v2/app/manifests/", StringComparison.Ordinal))
+                return Json(index);
+            throw new InvalidOperationException($"Unexpected request: {path}");
+        });
+
+        var tag = await new RegistryImageClient(factory).GetShaTagAsync(
+            ImageReference.Parse("registry.example/app:latest"), Digest(index), Platform, CancellationToken.None);
+
+        Assert.Equal(expected, tag);
+    }
+
     private static string Manifest(string configDigest) {
         return JsonSerializer.Serialize(new {
             schemaVersion = 2,

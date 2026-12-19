@@ -1,4 +1,8 @@
 using System.Net;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Infrastructure.Extensions;
@@ -8,6 +12,9 @@ using ShadowVPN2.Data.Cluster;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Exceptions;
 using ShadowVPN2.Infrastructure.Authentication;
+using ShadowVPN2.Infrastructure.Configurations;
+using ShadowVPN2.Infrastructure.Containers.Registry;
+using ShadowVPN2.Infrastructure.Containers.Registry.Models;
 
 namespace ShadowVPN2.Frontend;
 
@@ -15,7 +22,18 @@ public sealed class ApplicationUpdateService(
     Data.Cluster.ApplicationUpdateService updates,
     IDocumentStore documentStore,
     FrontendUserContext userContext,
+    RegistryImageClient registry,
+    IMemoryCache cache,
+    IOptions<UpdaterOptions> options,
     ILogger<ApplicationUpdateService> logger) : IApplicationUpdateService {
+    private static readonly ContainerImageInfo ImagePlatform = new() {
+        Os = "linux", Architecture = RuntimeInformation.ProcessArchitecture switch {
+            Architecture.X64 => "amd64",
+            Architecture.X86 => "386",
+            _ => RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+        }
+    };
+
     public async Task<UpdateAvailabilityResponse> CheckAsync(CancellationToken cancellationToken = default,
         bool forceRefresh = false) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
@@ -32,6 +50,61 @@ public sealed class ApplicationUpdateService(
         CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
         return await updates.GetHistoryAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<string, string>> GetImageTagsAsync(IEnumerable<string> digests,
+        CancellationToken cancellationToken = default) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
+        var tags = new Dictionary<string, string>(StringComparer.Ordinal);
+        var configuredReference = options.Value.ImageReference?.Trim();
+        if (string.IsNullOrEmpty(configuredReference)) return tags;
+
+        ImageReference reference;
+        try {
+            reference = ImageReference.Parse(configuredReference.Split('@', 2)[0]);
+        }
+        catch (InvalidOperationException) {
+            return tags;
+        }
+
+        var uncached = new List<string>();
+        foreach (var digest in digests.Where(ImageDigest.IsValid).Distinct(StringComparer.Ordinal)) {
+            if (cache.TryGetValue((reference.Registry, reference.Repository, digest), out string? tag)) {
+                if (tag is not null) tags.Add(digest, tag);
+            }
+            else {
+                uncached.Add(digest);
+            }
+        }
+
+        if (uncached.Count == 0) return tags;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try {
+            await Parallel.ForEachAsync(uncached, new ParallelOptions {
+                MaxDegreeOfParallelism = 4, CancellationToken = timeout.Token
+            }, async (digest, token) => {
+                var cacheKey = (reference.Registry, reference.Repository, digest);
+                try {
+                    var tag = await registry.GetShaTagAsync(reference, digest, ImagePlatform, token);
+                    cache.Set(cacheKey, tag, TimeSpan.FromHours(1));
+                    if (tag is not null) {
+                        lock (tags) tags.Add(digest, tag);
+                    }
+                }
+                catch (Exception exception) when (exception is HttpRequestException or IOException or
+                                                      InvalidOperationException or JsonException
+                                                      or UriFormatException) {
+                    cache.Set<string?>(cacheKey, null, TimeSpan.FromMinutes(1));
+                    logger.LogDebug(exception, "Could not resolve image tag for {ImageDigest}", digest);
+                }
+            });
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) {
+            logger.LogDebug("Timed out resolving update image tags");
+        }
+
+        return tags;
     }
 
     public async Task<ClusterUpdateResponse> StartAsync(bool backwardCompatible,

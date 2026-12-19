@@ -1,0 +1,15 @@
+@if (Digest is { Length: > 0 } digest)
+{
+    <code class="text-break"
+          title="@digest">@(ShaTag ?? (ImageDigest.IsValid(digest) ? digest[..19] + "…" : digest))</code>
+}
+else
+{
+    <span class="text-body-secondary">@EmptyText</span>
+}
+
+@code {
+    [Parameter] public string? Digest { get; set; }
+    [Parameter] public string? ShaTag { get; set; }
+    [Parameter] public string EmptyText { get; set; } = "Unknown";
+}
