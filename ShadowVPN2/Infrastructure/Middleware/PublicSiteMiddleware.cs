@@ -47,13 +47,15 @@ public sealed class PublicSiteMiddleware(
         if (context.Request.PathBase.HasValue || context.Request.Method is not ("GET" or "HEAD")) return false;
         var path = context.Request.Path;
         return path != "/" && !IsApplicationPath(path) &&
-               !path.Equals("/favicon.ico", StringComparison.OrdinalIgnoreCase);
+               !path.Equals("/favicon.ico", StringComparison.OrdinalIgnoreCase) &&
+               !(path.Value?.EndsWith(".styles.css", StringComparison.OrdinalIgnoreCase) ?? false);
     }
 
     private static bool IsApplicationPath(PathString path) {
         return path.StartsWithSegments("/s")
                || path.StartsWithSegments("/api")
-               || path.StartsWithSegments("/_")
+               || path.StartsWithSegments("/_content")
+               || path.StartsWithSegments("/_framework")
                || path.StartsWithSegments("/static")
                || path.StartsWithSegments("/css")
                || path.StartsWithSegments("/js")
