@@ -31,10 +31,13 @@ public sealed class PanelPathMiddleware(
         }
 
         if (path.StartsWithSegments(panelPath, out var panelPathValue)) {
+            if (!panelPathValue.HasValue || panelPathValue == "/") {
+                context.Response.Redirect($"{panelPath}/devices{context.Request.QueryString}", true);
+                return;
+            }
+
             context.Request.PathBase = panelPath;
-            context.Request.Path = panelPathValue.HasValue && panelPathValue != "/"
-                ? panelPathValue
-                : "/devices";
+            context.Request.Path = panelPathValue;
             await next(context);
             return;
         }
