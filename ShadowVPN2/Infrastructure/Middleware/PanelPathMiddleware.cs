@@ -9,7 +9,10 @@ public sealed class PanelPathMiddleware(
         var configuration = await configurationService.GetAsync(context.RequestAborted);
         var panelPath = Normalize(configuration.PanelPath);
         var path = context.Request.Path;
-        if (path.StartsWithSegments("/api/router/warp/internal")) {
+        if (path.StartsWithSegments("/api/router/warp/internal")
+            || path.StartsWithSegments("/_content")
+            || path.StartsWithSegments("/_framework")
+            || path.Equals("/_blazor")) {
             await next(context);
             return;
         }
