@@ -9,10 +9,7 @@ public sealed class PanelPathMiddleware(
         var configuration = await configurationService.GetAsync(context.RequestAborted);
         var panelPath = Normalize(configuration.PanelPath);
         var path = context.Request.Path;
-        if (path.StartsWithSegments("/api/router/warp/internal")
-            || path.StartsWithSegments("/_content")
-            || path.StartsWithSegments("/_framework")
-            || path.Equals("/_blazor")) {
+        if (path.StartsWithSegments("/api/router/warp/internal") || ApplicationAssetPaths.IsSharedPath(path)) {
             await next(context);
             return;
         }
@@ -42,10 +39,9 @@ public sealed class PanelPathMiddleware(
             return;
         }
 
-        if (path.StartsWithSegments("/api") || path.StartsWithSegments("/_") ||
-            path.StartsWithSegments("/static") || path.StartsWithSegments("/css") ||
-            path.StartsWithSegments("/js") || path.StartsWithSegments("/images") ||
-            path.StartsWithSegments("/lib") || path.StartsWithSegments("/favicon.ico")) {
+        if (path.StartsWithSegments("/api") || path.StartsWithSegments("/static") ||
+            path.StartsWithSegments("/css") || path.StartsWithSegments("/js") ||
+            path.StartsWithSegments("/images") || path.StartsWithSegments("/lib")) {
             await next(context);
             return;
         }

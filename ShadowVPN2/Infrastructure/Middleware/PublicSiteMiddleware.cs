@@ -46,16 +46,12 @@ public sealed class PublicSiteMiddleware(
     private static bool ShouldProxy(HttpContext context) {
         if (context.Request.PathBase.HasValue || context.Request.Method is not ("GET" or "HEAD")) return false;
         var path = context.Request.Path;
-        return path != "/" && !IsApplicationPath(path) &&
-               !path.Equals("/favicon.ico", StringComparison.OrdinalIgnoreCase) &&
-               !(path.Value?.EndsWith(".styles.css", StringComparison.OrdinalIgnoreCase) ?? false);
+        return path != "/" && !ApplicationAssetPaths.IsSharedPath(path) && !IsApplicationPath(path);
     }
 
     private static bool IsApplicationPath(PathString path) {
         return path.StartsWithSegments("/s")
                || path.StartsWithSegments("/api")
-               || path.StartsWithSegments("/_content")
-               || path.StartsWithSegments("/_framework")
                || path.StartsWithSegments("/static")
                || path.StartsWithSegments("/css")
                || path.StartsWithSegments("/js")

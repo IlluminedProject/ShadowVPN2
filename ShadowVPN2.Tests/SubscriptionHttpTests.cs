@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -7,14 +8,19 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Raven.Client.Documents;
+using Raven.Client.Documents.Session;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Controllers;
+using ShadowVPN2.Data;
 using ShadowVPN2.Data.Subscription;
 using ShadowVPN2.Data.Subscription.Exporters;
 using ShadowVPN2.Data.Subscription.Models.Connections;
 using ShadowVPN2.Data.Subscription.Renderers;
 using ShadowVPN2.Data.Subscription.Services;
+using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure;
 using ShadowVPN2.Infrastructure.Middleware;
 using Xunit;
@@ -47,6 +53,70 @@ public sealed class SubscriptionHttpTests {
         await middleware.InvokeAsync(context);
 
         Assert.True(nextCalled);
+    }
+
+    [Theory]
+    [InlineData("/_content/ui/css/app.css")]
+    [InlineData("/_framework/blazor.web.69gtqladhm.js")]
+    [InlineData("/_blazor")]
+    [InlineData("/_blazor/initializers")]
+    [InlineData("/_blazor/negotiate")]
+    [InlineData("/ShadowVPN2.dbhr48zc31.styles.css")]
+    [InlineData("/favicon.ico")]
+    [InlineData("/api/router/warp/internal")]
+    [InlineData("/s/test-id")]
+    public async Task Shared_and_application_paths_bypass_public_site_proxy(string path) {
+        var nextCalled = false;
+        var middleware = new PublicSiteMiddleware(_ => {
+            nextCalled = true;
+            return Task.CompletedTask;
+        }, new PublicSiteService(null!, null!));
+        var context = new DefaultHttpContext();
+        context.Request.Scheme = "https";
+        context.Request.Host = new HostString("example.com");
+        context.Request.Path = path;
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(nextCalled);
+    }
+
+    [Theory]
+    [InlineData("/_content/ui/css/app.css")]
+    [InlineData("/_framework/blazor.web.69gtqladhm.js")]
+    [InlineData("/_blazor")]
+    [InlineData("/_blazor/initializers")]
+    [InlineData("/_blazor/negotiate")]
+    [InlineData("/ShadowVPN2.dbhr48zc31.styles.css")]
+    [InlineData("/favicon.ico")]
+    [InlineData("/api/router/warp/internal")]
+    public async Task Shared_paths_bypass_panel_path_rewrite(string path) {
+        var nextCalled = false;
+        var middleware = new PanelPathMiddleware(_ => {
+            nextCalled = true;
+            return Task.CompletedTask;
+        }, CreateConfigurationService("/custom-panel", true));
+        var context = new DefaultHttpContext();
+        context.Request.Path = path;
+
+        await middleware.InvokeAsync(context);
+
+        Assert.True(nextCalled);
+        Assert.Equal(PathString.Empty, context.Request.PathBase);
+        Assert.Equal(path, context.Request.Path.Value);
+    }
+
+    [Fact]
+    public async Task Panel_route_uses_configured_path_base() {
+        var middleware = new PanelPathMiddleware(_ => Task.CompletedTask,
+            CreateConfigurationService("/custom-panel", true));
+        var context = new DefaultHttpContext();
+        context.Request.Path = "/custom-panel/devices";
+
+        await middleware.InvokeAsync(context);
+
+        Assert.Equal("/custom-panel", context.Request.PathBase.Value);
+        Assert.Equal("/devices", context.Request.Path.Value);
     }
 
     [Fact]
@@ -158,6 +228,18 @@ public sealed class SubscriptionHttpTests {
         Assert.False(device.Headers.Contains("announce"));
     }
 
+
+    private static GlobalConfigurationService CreateConfigurationService(string panelPath, bool publicSiteEnabled) {
+        var configuration = new EntityGlobalConfiguration {
+            PanelPath = panelPath,
+            PublicSite = new PublicSiteSettings { Enabled = publicSiteEnabled }
+        };
+        var documentStore = DispatchProxy.Create<IDocumentStore, ConfigurationStoreProxy>();
+        ((ConfigurationStoreProxy)documentStore).Configuration = configuration;
+        var services = new ServiceCollection().AddSingleton(documentStore).BuildServiceProvider();
+        return new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
+    }
+
     private sealed class SubscriptionHost(WebApplication app, HttpClient client)
         : IAsyncDisposable {
         public static readonly Guid Id = Guid.Parse("b8bba7a4-88e2-4af5-a13b-c40f634eb431");
@@ -190,6 +272,37 @@ public sealed class SubscriptionHttpTests {
         }
     }
 
+    private class ConfigurationStoreProxy : DispatchProxy {
+        public EntityGlobalConfiguration Configuration { get; set; } = new();
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) {
+            if (targetMethod?.Name == "OpenAsyncSession") {
+                var session = Create<IAsyncDocumentSession,
+                    ConfigurationSessionProxy>();
+                ((ConfigurationSessionProxy)session).Configuration = Configuration;
+                return session;
+            }
+
+            throw new NotSupportedException(targetMethod?.Name);
+        }
+    }
+
+    private class ConfigurationSessionProxy : DispatchProxy {
+        public EntityGlobalConfiguration Configuration { get; set; } = new();
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) {
+            if (targetMethod?.Name == "LoadAsync") {
+                var resultType = targetMethod.GetGenericArguments()[0];
+                var fromResult = typeof(Task).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                    .Single(method => method.Name == "FromResult" && method.IsGenericMethodDefinition)
+                    .MakeGenericMethod(resultType);
+                return fromResult.Invoke(null, [Configuration]);
+            }
+
+            if (targetMethod?.Name == "Dispose") return null;
+            throw new NotSupportedException(targetMethod?.Name);
+        }
+    }
 
     private sealed class SubscriptionSource : ISubscriptionSource {
         public Task<SubscriptionResponse?> GetSubscriptionAsync(Guid subscriptionId,
