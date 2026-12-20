@@ -4,6 +4,7 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0-alpine AS build
 ARG TARGETARCH
 RUN apk add --no-cache clang build-base zlib-dev
 WORKDIR /src
+COPY Directory.Packages.props ./
 COPY --parents */*.csproj ./
 RUN dotnet restore ShadowVPN2.Updater/ShadowVPN2.Updater.csproj -a ${TARGETARCH}
 COPY . .
