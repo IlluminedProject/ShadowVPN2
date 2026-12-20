@@ -20,7 +20,7 @@
             @foreach (var exit in Model.Exits)
             {
                 <tr @key="exit.Id">
-                    <th scope="row">@exit.Name</th>
+                    <th scope="row">@ExitName(exit)</th>
                     <td>@ExitKind(exit.Target)</td>
                     <td>@ExitSummary(exit)</td>
                     <td>@ExitUsage(exit)</td>
@@ -143,7 +143,6 @@
     private void Add()
     {
         _editing = new RouterExit {
-            Name = $"Exit {Model.Exits.Count + 1}",
             Target = new NodeExitTarget()
         };
         Model.Exits.Add(_editing);
@@ -162,6 +161,19 @@
         };
         Notify();
     }
+
+    public string ExitName(RouterExit exit) => !string.IsNullOrWhiteSpace(exit.Name)
+        ? exit.Name
+        : exit.Target switch
+        {
+            LocalDirectExitTarget => "Local direct",
+            LocalWarpExitTarget => "Local WARP pool",
+            ExternalProxyExitTarget target => _externalProxies.FirstOrDefault(item => item.Id == target.ExternalProxyId) is { } proxy
+                ? $"{proxy.Name} ({proxy.Protocol})"
+                : "External proxy",
+            NodeExitTarget node => NodeName(node.NodeId),
+            _ => "Exit"
+        };
 
     private static string ExitKind(RouterExitTarget target) => target switch
     {

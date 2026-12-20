@@ -114,7 +114,7 @@
 @if (_editingDefault is not null)
 {
     <RouterDrawer Title="@DefaultDrawerTitle" OnClose="CloseDefaultDrawer">
-        <RouterRouteEditor Route="_editingDefault" Exits="Model.Exits" Groups="Model.Groups" Changed="NotifyChanged" Label="Default route" />
+        <RouterRouteEditor Route="_editingDefault" Exits="Model.Exits" Groups="Model.Groups" Nodes="Nodes" Changed="NotifyChanged" Label="Default route" />
     </RouterDrawer>
 }
 
@@ -265,12 +265,28 @@
 
     private string RouteLabel(RouterRoute route) => route.Kind switch
     {
-        RouterRouteKind.Exit => Model.Exits.FirstOrDefault(exit => exit.Id == route.TargetId) is { } exit ? $"Exit · {exit.Name}" : "Exit",
-        RouterRouteKind.Group => Model.Groups.FirstOrDefault(group => group.Id == route.TargetId) is { } group ? $"Group · {group.Name}" : "Group",
+        RouterRouteKind.Exit => Model.Exits.FirstOrDefault(exit => exit.Id == route.TargetId) is { } exit ? $"Exit · {ExitName(exit)}" : "Exit",
+        RouterRouteKind.Group => Model.Groups.FirstOrDefault(group => group.Id == route.TargetId) is { } group ? $"Group · {GroupName(group)}" : "Group",
         RouterRouteKind.Local => "Local",
         RouterRouteKind.Block => "Block",
         _ => route.Kind.ToString()
     };
+
+    private string ExitName(RouterExit exit) => !string.IsNullOrWhiteSpace(exit.Name)
+        ? exit.Name
+        : exit.Target is NodeExitTarget target
+            ? NodeName(target.NodeId)
+            : exit.Target switch
+            {
+                LocalDirectExitTarget => "Local direct",
+                LocalWarpExitTarget => "Local WARP pool",
+                ExternalProxyExitTarget => "External proxy",
+                _ => "Exit"
+            };
+
+    private string GroupName(RouterGroup group) => !string.IsNullOrWhiteSpace(group.Name)
+        ? group.Name
+        : $"Group ({string.Join(", ", group.ExitIds.Select(id => Model.Exits.FirstOrDefault(exit => exit.Id == id)).Where(exit => exit is not null).Select(exit => ExitName(exit!)))})";
 
     private string NodeName(Guid nodeId) => Nodes.FirstOrDefault(node => node.NodeId == nodeId)?.Name ?? nodeId.ToString();
 

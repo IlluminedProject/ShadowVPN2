@@ -13,7 +13,7 @@
             @foreach (var group in Model.Groups)
             {
                 <tr @key="group.Id">
-                    <th scope="row">@group.Name</th>
+                    <th scope="row">@GroupName(group)</th>
                     <td>
                         @group.ExitIds.Count
                         @if (InvalidGroups.TryGetValue(group.Id, out var errors))
@@ -82,7 +82,7 @@
                 <div class="form-check">
                     <input id="group-exit-@exit.Id" class="form-check-input" type="checkbox"
                            checked="@_editing.ExitIds.Contains(exit.Id)" @onchange="e => Toggle(exit.Id, e.Value is true)" />
-                    <label class="form-check-label" for="group-exit-@exit.Id">@exit.Name</label>
+                    <label class="form-check-label" for="group-exit-@exit.Id">@ExitName(exit)</label>
                 </div>
             }
         </fieldset>
@@ -102,6 +102,22 @@
     private RouterGroup? _editing;
     private RouterGroup? _pendingDelete;
 
+    private string GroupName(RouterGroup group) => !string.IsNullOrWhiteSpace(group.Name)
+        ? group.Name
+        : $"Group ({string.Join(", ", group.ExitIds.Select(id => Model.Exits.FirstOrDefault(exit => exit.Id == id)).Where(exit => exit is not null).Select(exit => ExitName(exit!)))})";
+
+    private string ExitName(RouterExit exit) => !string.IsNullOrWhiteSpace(exit.Name)
+        ? exit.Name
+        : exit.Target is NodeExitTarget target
+            ? Nodes.FirstOrDefault(node => node.NodeId == target.NodeId)?.Name ?? "Node exit"
+            : exit.Target switch
+            {
+                LocalDirectExitTarget => "Local direct",
+                LocalWarpExitTarget => "Local WARP pool",
+                ExternalProxyExitTarget => "External proxy",
+                _ => "Exit"
+            };
+
     private int GroupUsage(RouterGroup group)
     {
         var count = Model.Rules.Count(rule => UsesGroup(rule.Route, group.Id));
@@ -115,7 +131,7 @@
 
     private void Add()
     {
-        _editing = new RouterGroup { Name = $"Group {Model.Groups.Count + 1}" };
+        _editing = new RouterGroup();
         Model.Groups.Add(_editing);
         Notify();
     }
@@ -138,7 +154,7 @@
         var exit = NodeExit(node.NodeId);
         if (included && exit is null)
         {
-            exit = new RouterExit { Name = node.Name, Target = new NodeExitTarget { NodeId = node.NodeId } };
+            exit = new RouterExit { Target = new NodeExitTarget { NodeId = node.NodeId } };
             Model.Exits.Add(exit);
         }
         if (exit is null) return;

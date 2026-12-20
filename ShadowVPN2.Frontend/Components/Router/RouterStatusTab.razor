@@ -213,7 +213,18 @@
 
     private string ExitName(Guid exitId)
     {
-        return Model.Exits.FirstOrDefault(exit => exit.Id == exitId)?.Name ?? exitId.ToString();
+        var exit = Model.Exits.FirstOrDefault(exit => exit.Id == exitId);
+        if (exit is null) return exitId.ToString();
+        if (!string.IsNullOrWhiteSpace(exit.Name)) return exit.Name;
+        return exit.Target is NodeExitTarget target
+            ? Nodes.FirstOrDefault(node => node.NodeId == target.NodeId)?.Name ?? "Node exit"
+            : exit.Target switch
+            {
+                LocalDirectExitTarget => "Local direct",
+                LocalWarpExitTarget => "Local WARP pool",
+                ExternalProxyExitTarget => "External proxy",
+                _ => "Exit"
+            };
     }
 
     private string RuleName(Guid ruleId)

@@ -26,6 +26,19 @@ public sealed class RouterSettingsTests {
     }
 
     [Fact]
+    public void Exit_and_group_names_are_optional() {
+        var exit = new RouterExit { Target = new LocalDirectExitTarget() };
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                Exits = [exit],
+                Groups = [new RouterGroup { ExitIds = [exit.Id] }]
+            }
+        };
+
+        new RouterSettingsValidator().Validate(request).IsValid.Should().BeTrue();
+    }
+
+    [Fact]
     public void External_proxy_exit_target_validates_scope_and_ids() {
         var validator = new RouterSettingsValidator();
         var nodeA = Guid.NewGuid();

@@ -20,7 +20,7 @@
                     <option value="">Select exit</option>
                     @foreach (var exit in Exits)
                     {
-                        <option value="@exit.Id">@exit.Name</option>
+                        <option value="@exit.Id">@ExitName(exit)</option>
                     }
                 </InputSelect>
             </div>
@@ -34,7 +34,7 @@
                     <option value="">Select group</option>
                     @foreach (var group in Groups)
                     {
-                        <option value="@group.Id">@group.Name</option>
+                        <option value="@group.Id">@GroupName(group)</option>
                     }
                 </InputSelect>
             </div>
@@ -62,7 +62,7 @@
                         <option value="">Select group</option>
                         @foreach (var group in Groups)
                         {
-                            <option value="@group.Id">@group.Name</option>
+                            <option value="@group.Id">@GroupName(group)</option>
                         }
                     </InputSelect>
                 </div>
@@ -75,10 +75,26 @@
     [Parameter][EditorRequired] public RouterRoute Route { get; set; } = new();
     [Parameter][EditorRequired] public IReadOnlyList<RouterExit> Exits { get; set; } = [];
     [Parameter][EditorRequired] public IReadOnlyList<RouterGroup> Groups { get; set; } = [];
+    [Parameter] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
     [Parameter][EditorRequired] public string Label { get; set; } = string.Empty;
     [Parameter] public EventCallback Changed { get; set; }
 
     private readonly string _id = Guid.NewGuid().ToString("N");
+
+    private string ExitName(RouterExit exit) => !string.IsNullOrWhiteSpace(exit.Name)
+        ? exit.Name
+        : exit.Target switch
+        {
+            LocalDirectExitTarget => "Local direct",
+            LocalWarpExitTarget => "Local WARP pool",
+            ExternalProxyExitTarget => "External proxy",
+            NodeExitTarget node => Nodes.FirstOrDefault(item => item.NodeId == node.NodeId)?.Name ?? "Node exit",
+            _ => "Exit"
+        };
+
+    private string GroupName(RouterGroup group) => !string.IsNullOrWhiteSpace(group.Name)
+        ? group.Name
+        : $"Group ({string.Join(", ", group.ExitIds.Select(id => Exits.FirstOrDefault(exit => exit.Id == id)).Where(exit => exit is not null).Select(exit => ExitName(exit!)))})";
 
     private async Task RouteKindChanged()
     {

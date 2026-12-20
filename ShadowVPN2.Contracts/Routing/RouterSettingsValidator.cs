@@ -17,7 +17,6 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleFor(x => x.Router.Exits).NotNull().WithMessage("Exits collection is required");
             RuleForEach(x => x.Router.Exits).NotNull().WithMessage("Exit entries cannot be null").ChildRules(exit => {
                 exit.RuleFor(x => x.Id).NotEmpty();
-                exit.RuleFor(x => x.Name).NotEmpty();
                 exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required")
                     .SetInheritanceValidator(validators => {
                         validators.Add(CreateLocalWarpValidator());
@@ -37,7 +36,6 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleForEach(x => x.Router.Groups).NotNull().WithMessage("Group entries cannot be null")
                 .ChildRules(group => {
                     group.RuleFor(x => x.Id).NotEmpty();
-                    group.RuleFor(x => x.Name).NotEmpty();
                     group.RuleFor(x => x.ExitIds).NotNull().NotEmpty().WithMessage("Groups require at least one exit")
                         .Must(ids => ids is not null && ids.Distinct().Count() == ids.Count)
                         .WithMessage("Group exit IDs must be unique");
