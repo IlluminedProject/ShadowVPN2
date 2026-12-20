@@ -81,6 +81,44 @@ public sealed class RouterPageTests {
     }
 
     [Fact]
+    public void Router_rule_conditions_round_trip_through_editor_snapshot() {
+        var state = new RouterEditorState();
+        var rule = new RouterRule {
+            Domains = ["example.com"],
+            DomainSuffixes = ["example.org"],
+            DestinationCidrs = ["192.0.2.0/24", "2001:db8::/32"],
+            DestinationPorts = [
+                new RouterDestinationPortRange { From = 443, To = 443 },
+                new RouterDestinationPortRange { From = 8000, To = 8100 }
+            ],
+            Networks = [RouterNetwork.Tcp],
+            GeoIpRuleSetIds = [Guid.NewGuid()],
+            GeoSiteRuleSetIds = [Guid.NewGuid()],
+            CustomRuleSetIds = [Guid.NewGuid()],
+            Route = new RouterRoute { Kind = RouterRouteKind.Block }
+        };
+        var router = new RouterSettingsDto { Rules = [rule] };
+        state.MarkClean(router);
+        rule.Domains.Clear();
+        rule.DestinationPorts.Clear();
+        router.Rules[0].CustomRuleSetIds.Clear();
+        state.MarkDirty();
+
+        var restored = state.Reset().Rules.Single();
+
+        Assert.Equal(["example.com"], restored.Domains);
+        Assert.Equal(["example.org"], restored.DomainSuffixes);
+        Assert.Equal(["192.0.2.0/24", "2001:db8::/32"], restored.DestinationCidrs);
+        Assert.Equal([(ushort)443, (ushort)8000], restored.DestinationPorts.Select(port => port.From));
+        Assert.Equal([(ushort)443, (ushort)8100], restored.DestinationPorts.Select(port => port.To));
+        Assert.Equal([RouterNetwork.Tcp], restored.Networks);
+        Assert.Single(restored.GeoIpRuleSetIds);
+        Assert.Single(restored.GeoSiteRuleSetIds);
+        Assert.Single(restored.CustomRuleSetIds);
+        Assert.Equal(RouterRouteKind.Block, restored.Route.Kind);
+    }
+
+    [Fact]
     public void Reset_restores_saved_declarative_LocalWarp_settings() {
         var state = new RouterEditorState();
         var localWarp = LocalWarpExitTarget.CreateDefault();

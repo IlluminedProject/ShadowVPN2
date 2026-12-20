@@ -19,35 +19,37 @@
     gap: .4rem;
 }
 
-.router-condition {
-    border: 1px solid var(--bs-border-color);
-    border-radius: var(--app-radius);
-}
-
-.router-condition > summary {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: .75rem;
-    padding: .75rem;
-    cursor: pointer;
-    font-weight: 600;
-}
-
-.router-condition[open] > summary {
-    border-bottom: 1px solid var(--bs-border-color);
-}
-
-.router-condition__body {
-    display: grid;
-    gap: 1rem;
-    padding: .75rem;
-}
-
-.router-condition__body fieldset {
+.router-rule-drawer fieldset {
     margin: 0;
 }
 
-.router-condition__body legend {
-    font-size: .95rem;
+.router-rule-tokenbox {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    min-height: 2.5rem;
+    padding: .375rem .5rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--bs-border-radius);
+    cursor: text;
+}
+
+.router-rule-tokenbox__input {
+    flex: 1 1 12rem;
+    min-width: 8rem;
+    border: 0;
+    outline: 0;
+    color: var(--bs-body-color);
+    background: transparent;
+}
+
+.router-rule-tokenbox__input:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.router-rule-suggestions {
+    max-height: 12rem;
+    overflow-y: auto;
 }

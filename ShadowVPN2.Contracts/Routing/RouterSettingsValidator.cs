@@ -62,6 +62,11 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                     "Rule node scope requires an empty node list for All or unique non-empty node IDs for Include/Exclude");
                 rule.RuleFor(x => x.Domains).NotNull();
                 rule.RuleFor(x => x.DomainSuffixes).NotNull();
+                rule.RuleFor(x => x.DomainKeywords).NotNull();
+                rule.RuleFor(x => x.DomainRegexes).NotNull();
+                rule.RuleFor(x => x.Protocols).NotNull();
+                rule.RuleFor(x => x.InboundTags).NotNull();
+                rule.RuleFor(x => x.AuthUsers).NotNull();
                 rule.RuleFor(x => x.DestinationCidrs).NotNull()
                     .Must(values => values is not null && values.All(IsValidCidr))
                     .WithMessage("Destination CIDRs must be valid IP network prefixes");
@@ -239,13 +244,16 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
 
     private static bool HasConditions(RouterRule rule) {
         return rule.Domains is not null && rule.DomainSuffixes is not null &&
+               rule.DomainKeywords is not null && rule.DomainRegexes is not null &&
+               rule.Protocols is not null && rule.InboundTags is not null && rule.AuthUsers is not null &&
                rule.DestinationCidrs is not null &&
                rule.DestinationPorts is not null &&
                rule.Networks is not null &&
                rule.GeoIpRuleSetIds is not null &&
                rule.GeoSiteRuleSetIds is not null &&
                rule.CustomRuleSetIds is not null && rule.Domains.Count +
-               rule.DomainSuffixes.Count + rule.DestinationCidrs.Count +
+               rule.DomainSuffixes.Count + rule.DomainKeywords.Count + rule.DomainRegexes.Count +
+               rule.Protocols.Count + rule.InboundTags.Count + rule.AuthUsers.Count + rule.DestinationCidrs.Count +
                rule.DestinationPorts.Count + rule.Networks.Count +
                rule.GeoIpRuleSetIds.Count + rule.GeoSiteRuleSetIds.Count +
                rule.CustomRuleSetIds.Count > 0;

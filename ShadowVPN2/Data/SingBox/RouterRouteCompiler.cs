@@ -418,6 +418,11 @@ public sealed class RouterRouteCompiler {
         return new SingBoxRouteRule {
             Domain = rule.Domains.Count == 0 ? null : rule.Domains,
             DomainSuffix = rule.DomainSuffixes.Count == 0 ? null : rule.DomainSuffixes,
+            DomainKeyword = rule.DomainKeywords.Count == 0 ? null : rule.DomainKeywords,
+            DomainRegex = rule.DomainRegexes.Count == 0 ? null : rule.DomainRegexes,
+            Protocol = rule.Protocols.Count == 0 ? null : rule.Protocols,
+            Inbound = rule.InboundTags.Count == 0 ? null : rule.InboundTags,
+            AuthUser = rule.AuthUsers.Count == 0 ? null : rule.AuthUsers,
             IpCidr = rule.DestinationCidrs.Count == 0 ? null : rule.DestinationCidrs,
             PortRange = rule.DestinationPorts.Count == 0
                 ? null
