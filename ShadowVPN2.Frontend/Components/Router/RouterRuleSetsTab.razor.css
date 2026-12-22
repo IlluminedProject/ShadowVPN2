@@ -1,3 +1,8 @@
+.rule-set-source-heading > .router-rule-row__content {
+    width: auto;
+    max-width: 100%;
+}
+
 .router-rule-row__name {
     white-space: normal;
     overflow-wrap: anywhere;

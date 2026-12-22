@@ -97,24 +97,24 @@
                         </AuthorizeView>
                     </td>
                     <td class="router-rule-row__content-cell text-break">
-                        <AuthorizeView Policy="Settings.Manage">
-                            <Authorized>
-                                <button type="button" class="router-rule-row__content"
-                                        aria-label="Edit @SourceName(source)" @onclick="() => _editing = source">
-                                    <span class="router-rule-row__name">@SourceName(source)</span>
-                                </button>
-                            </Authorized>
-                            <NotAuthorized><strong>@SourceName(source)</strong></NotAuthorized>
-                        </AuthorizeView>
-                        <div class="router-rule-row__badges">
-                            <span class="badge text-bg-secondary">@FormatLabel(source)</span>
-                            @if (!source.Enabled)
-                            {
-                                <span class="badge text-bg-warning">Disabled</span>
-                            }
-                        </div>
-                        <div>
+                        <div class="rule-set-source-heading d-flex flex-wrap align-items-baseline gap-2">
+                            <AuthorizeView Policy="Settings.Manage">
+                                <Authorized>
+                                    <button type="button" class="router-rule-row__content"
+                                            aria-label="Edit @SourceName(source)" @onclick="() => _editing = source">
+                                        <span class="router-rule-row__name">@SourceName(source)</span>
+                                    </button>
+                                </Authorized>
+                                <NotAuthorized><strong>@SourceName(source)</strong></NotAuthorized>
+                            </AuthorizeView>
                             <code>@(IsCollection(source) ? string.IsNullOrEmpty(source.TagPrefix) ? "*" : $"{source.TagPrefix}:*" : source.TagName)</code>
+                            <div class="router-rule-row__badges">
+                                <span class="badge text-bg-secondary">@FormatLabel(source)</span>
+                                @if (!source.Enabled)
+                                {
+                                    <span class="badge text-bg-warning">Disabled</span>
+                                }
+                            </div>
                         </div>
                         @if (source.Kind == RouterRuleSetSourceKind.Url && PublicLink(source.Url) is { } url)
                         {
