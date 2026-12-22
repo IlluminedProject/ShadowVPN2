@@ -1,10 +1,12 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Channels;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using Raven.Client.Documents.Changes;
 using ShadowVPN2.Data.Certificates;
+using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
@@ -27,7 +29,8 @@ public class SingBoxService(
     IHostApplicationLifetime applicationLifetime,
     SingBoxRuntimeClient runtimeClient,
     SingBoxRuntimeEndpoint runtimeEndpoint,
-    MeshService? meshService = null)
+    MeshService? meshService = null,
+    RouterSettingsService? routerSettingsService = null)
     : BackgroundService {
     public static readonly JsonSerializerOptions SerializerOptions = new() {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -68,26 +71,75 @@ public class SingBoxService(
         globalConfigurationService.ConfigurationChanged += OnConfigurationChanged;
         managedCertificateService.CertificatesChanged += OnCertificatesChanged;
         if (meshService != null) meshService.MeshReady += OnMeshReady;
-        using var clientsSubscription = documentStore.Changes()
-            .ForDocumentsInCollection<EntityClient>()
-            .Subscribe(new ActionObserver<DocumentChange>(change => {
-                logger.LogInformation("Clients collection changed, regenerating sing-box config");
-                _ = RegenerateInBackgroundAsync();
-            }));
-        using var nodesSubscription = documentStore.Changes()
-            .ForDocumentsInCollection<EntityClusterNode>()
-            .Subscribe(new ActionObserver<DocumentChange>(change => {
-                logger.LogInformation("Nodes collection changed, reconciling sing-box mode");
-                _ = RegenerateInBackgroundAsync();
-            }));
-        using var externalProxiesSubscription = documentStore.Changes()
-            .ForDocumentsInCollection<EntityExternalProxy>()
-            .Subscribe(new ActionObserver<DocumentChange>(change => {
-                logger.LogInformation("External proxies collection changed, regenerating sing-box config");
-                _ = RegenerateInBackgroundAsync();
-            }));
-        await RegenerateInBackgroundAsync();
-        await Task.Delay(Timeout.Infinite, stoppingToken);
+        await ObserveChangesAsync(documentStore.Changes(), RegenerateInBackgroundAsync,
+            routerSettingsService is null ? null : routerSettingsService.RefreshStaleRuleSetsAsync,
+            logger, TimeProvider.System, stoppingToken);
+    }
+
+    internal static async Task ObserveChangesAsync(IDatabaseChanges changes, Func<Task> regenerate,
+        Func<CancellationToken, Task>? refreshStaleRuleSets, ILogger logger, TimeProvider timeProvider,
+        CancellationToken stoppingToken) {
+        var updates = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) {
+            SingleReader = true, FullMode = BoundedChannelFullMode.DropWrite
+        });
+        var clients = changes.ForDocumentsInCollection<EntityClient>();
+        var nodes = changes.ForDocumentsInCollection<EntityClusterNode>();
+        var externalProxies = changes.ForDocumentsInCollection<EntityExternalProxy>();
+        var ruleSetIndex = changes.ForDocument(EntityRouterRuleSetIndex.DocumentId);
+        var observer = new ActionObserver<DocumentChange>(_ => updates.Writer.TryWrite(true));
+        using var clientsSubscription = clients.Subscribe(observer);
+        using var nodesSubscription = nodes.Subscribe(observer);
+        using var externalProxiesSubscription = externalProxies.Subscribe(observer);
+        using var ruleSetIndexSubscription = ruleSetIndex.Subscribe(observer);
+
+        void OnConnectionChanged(object? sender, EventArgs args) {
+            if (changes.Connected) updates.Writer.TryWrite(true);
+        }
+
+        changes.ConnectionStatusChanged += OnConnectionChanged;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var refreshTask = refreshStaleRuleSets is null
+            ? Task.CompletedTask
+            : RefreshStaleRuleSetsAsync(refreshStaleRuleSets);
+        try {
+            updates.Writer.TryWrite(true);
+            await foreach (var _ in updates.Reader.ReadAllAsync(stoppingToken)) {
+                try {
+                    await changes.EnsureConnectedNow().WaitAsync(stoppingToken);
+                    // Raven raises ConnectionStatusChanged before the server acknowledges the watches.
+                    await Task.WhenAll(clients.EnsureSubscribedNow(), nodes.EnsureSubscribedNow(),
+                            externalProxies.EnsureSubscribedNow(), ruleSetIndex.EnsureSubscribedNow())
+                        .WaitAsync(stoppingToken);
+                }
+                catch (Exception exception) when (!stoppingToken.IsCancellationRequested) {
+                    if (exception is not OperationCanceledException)
+                        logger.LogWarning(exception, "Failed to establish sing-box change watches; retrying");
+                    await Task.Delay(TimeSpan.FromSeconds(1), timeProvider, stoppingToken);
+                    updates.Writer.TryWrite(true);
+                    continue;
+                }
+
+                await regenerate();
+            }
+        }
+        finally {
+            changes.ConnectionStatusChanged -= OnConnectionChanged;
+            await cancellation.CancelAsync();
+            try { await refreshTask; }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
+
+        async Task RefreshStaleRuleSetsAsync(Func<CancellationToken, Task> refresh) {
+            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(15), timeProvider);
+            while (await timer.WaitForNextTickAsync(cancellation.Token)) {
+                try {
+                    await refresh(cancellation.Token);
+                }
+                catch (Exception exception) when (!cancellation.IsCancellationRequested) {
+                    logger.LogWarning(exception, "Failed to refresh stale router rule-set sources");
+                }
+            }
+        }
     }
 
     private void OnConfigurationChanged(object? sender, EntityGlobalConfiguration e) {

@@ -61,12 +61,12 @@ public sealed class RouterRouteCompilerTests {
             Groups = [new RouterGroup { Id = groupId, Name = "same", ExitIds = [exitId] }],
             Rules = [
                 new RouterRule {
-                    Id = firstRuleId, Enabled = true, Domains = ["one.test"],
+                    Id = firstRuleId, Enabled = true, TargetsText = "full:one.test",
                     Route = new RouterRoute
                         { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Block }
                 },
                 new RouterRule {
-                    Id = secondRuleId, Enabled = true, Domains = ["two.test"],
+                    Id = secondRuleId, Enabled = true, TargetsText = "full:two.test",
                     Route = new RouterRoute
                         { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Local }
                 }
@@ -116,7 +116,7 @@ public sealed class RouterRouteCompilerTests {
             Groups = [new RouterGroup { Id = groupId, Name = "group", ExitIds = [exitId] }],
             Rules = [
                 new RouterRule {
-                    Id = Guid.NewGuid(), Enabled = true, Domains = ["example.test"],
+                    Id = Guid.NewGuid(), Enabled = true, TargetsText = "full:example.test",
                     Route = new RouterRoute { Kind = RouterRouteKind.Group, TargetId = groupId }
                 }
             ],
@@ -143,12 +143,12 @@ public sealed class RouterRouteCompilerTests {
             Enabled = true,
             Rules = [
                 new RouterRule {
-                    Id = Guid.NewGuid(), Enabled = true, Domains = ["a.test"],
+                    Id = Guid.NewGuid(), Enabled = true, TargetsText = "full:a.test",
                     NodeScope = RouterRuleNodeScope.Include, NodeIds = [local.NodeId],
                     Route = new RouterRoute { Kind = RouterRouteKind.Local }
                 },
                 new RouterRule {
-                    Id = Guid.NewGuid(), Enabled = true, Domains = ["b.test"],
+                    Id = Guid.NewGuid(), Enabled = true, TargetsText = "full:b.test",
                     NodeScope = RouterRuleNodeScope.Exclude, NodeIds = [local.NodeId],
                     Route = new RouterRoute { Kind = RouterRouteKind.Block }
                 }
@@ -196,7 +196,7 @@ public sealed class RouterRouteCompilerTests {
             ],
             Rules = [
                 new RouterRule {
-                    Enabled = true, Domains = ["a.test"], NodeScope = RouterRuleNodeScope.Include,
+                    Enabled = true, TargetsText = "full:a.test", NodeScope = RouterRuleNodeScope.Include,
                     NodeIds = [local.NodeId], Route = new RouterRoute { Kind = RouterRouteKind.Exit, TargetId = exitId }
                 }
             ],
@@ -218,24 +218,71 @@ public sealed class RouterRouteCompilerTests {
     [Fact]
     public void Missing_rule_set_fails_only_on_nodes_where_its_rule_applies() {
         var (local, remote) = CreateNodes();
-        var ruleSetId = Guid.NewGuid();
         var router = new RouterConfiguration {
             Enabled = true,
             Rules = [
                 new RouterRule {
-                    Enabled = true, Domains = ["a.test"], NodeScope = RouterRuleNodeScope.Include,
-                    NodeIds = [local.NodeId], CustomRuleSetIds = [ruleSetId],
-                    Route = new RouterRoute { Kind = RouterRouteKind.Local }
+                    Enabled = true, TargetsText = "ruleset:custom-node-a", NodeScope = RouterRuleNodeScope.Include,
+                    NodeIds = [local.NodeId], Route = new RouterRoute { Kind = RouterRouteKind.Local }
                 }
-            ],
-            RuleSets = [new RouterRuleSet { Id = ruleSetId, Name = "node A set" }],
-            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local }
+            ]
         };
 
         var compileA = () => Compile(router, local, remote);
         var compileB = () => Compile(router, remote, local);
-        compileA.Should().Throw<FileNotFoundException>();
-        compileB.Should().NotThrow();
+        compileA.Should().Throw<InvalidOperationException>().WithMessage("*line 1*custom-node-a*");
+        compileB().RuleSets.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Compiles_literal_targets_or_rule_sets_with_traffic_filters_and_outer_invert() {
+        var (local, remote) = CreateNodes();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Rules = [
+                new RouterRule {
+                    Enabled = true,
+                    TargetsText =
+                        "ruleset:custom-low\n# local literals\nfull:a.test\nb.test\n203.0.113.4\nGEOSITE:APPLE@cn",
+                    Networks = [RouterNetwork.Tcp],
+                    Protocols = ["tls", "ssh", "openvpn", "sip"],
+                    DestinationPorts = [new RouterDestinationPortRange { From = 443, To = 443 }],
+                    Invert = true,
+                    Route = new RouterRoute { Kind = RouterRouteKind.Local }
+                }
+            ]
+        };
+        var compiled = Compile(router, local, remote, ruleSets: [
+            new RouterRuntimeRuleSet("geosite:apple@CN", RouterRuleSetFormat.Binary, "high.srs"),
+            new RouterRuntimeRuleSet("custom-low", RouterRuleSetFormat.Source, "low.json"),
+            new RouterRuntimeRuleSet("unused", RouterRuleSetFormat.Binary, "unused.srs")
+        ]);
+
+        var high = RouterRuleSetRuntimeTag.FromCanonical("geosite:apple@cn");
+        high.Should().MatchRegex("^router-rs-[a-f0-9]{16}$");
+        var low = RouterRuleSetRuntimeTag.FromCanonical("custom-low");
+        compiled.RuleSets.Select(set => set.Tag).Should().Equal(high, low);
+        var compiledRule = compiled.Rules[^1];
+        compiledRule.Outbound.Should().Be(RouterRouteCompiler.LocalTag);
+        compiledRule.Invert.Should().BeTrue();
+        compiledRule.Mode.Should().Be("and");
+        var alternatives = compiledRule.Rules![0];
+        alternatives.Mode.Should().Be("or");
+        var literals = alternatives.Rules![0];
+        literals.Domain.Should().Equal("a.test");
+        literals.DomainSuffix.Should().Equal("b.test");
+        literals.IpCidr.Should().Equal("203.0.113.4/32");
+        alternatives.Rules[1].RuleSet.Should().Equal(low, high);
+        var filters = compiledRule.Rules[1];
+        filters.Protocol.Should().Equal("tls", "ssh", "openvpn", "sip");
+        filters.Network.Should().Equal("tcp");
+        filters.PortRange.Should().Equal("443:443");
+        using var json =
+            JsonDocument.Parse(JsonSerializer.Serialize(compiledRule, SingBoxRuntimeClient.SerializerOptions));
+        var root = json.RootElement;
+        Assert.True(root.GetProperty("invert").GetBoolean());
+        Assert.Equal("logical", root.GetProperty("type").GetString());
+        Assert.False(root.GetProperty("rules")[0].GetProperty("rules")[1].TryGetProperty("action", out _));
     }
 
     [Fact]
@@ -286,12 +333,12 @@ public sealed class RouterRouteCompilerTests {
             ],
             Rules = [
                 new RouterRule {
-                    Id = firstId, Enabled = true, Domains = ["a.test"],
+                    Id = firstId, Enabled = true, TargetsText = "full:a.test",
                     Route = new RouterRoute
                         { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Block }
                 },
                 new RouterRule {
-                    Id = secondId, Enabled = true, Domains = ["b.test"],
+                    Id = secondId, Enabled = true, TargetsText = "full:b.test",
                     Route = new RouterRoute
                         { Kind = RouterRouteKind.Group, TargetId = groupId, FailureAction = RouterFailureAction.Local }
                 }
@@ -452,7 +499,7 @@ public sealed class RouterRouteCompilerTests {
         var compiled = new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote],
             new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy> { [proxyId] = proxy },
             null, "relay", "relay-secret", 19091, "process-secret",
-            address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
+            address => address == local.AwgMeshIp ? "mesh999" : null, []);
 
         var outbound = Assert.Single(compiled.Outbounds.OfType<RawExternalOutboundConfig>());
         Assert.Equal($"router-exit-{exit.Id:N}", outbound.Tag);
@@ -485,7 +532,7 @@ public sealed class RouterRouteCompilerTests {
         var compiled = new RouterRouteCompiler().Compile(router, local.NodeId, [remote, local],
             new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy> { [proxyId] = proxy },
             null, "relay", "relay-secret", 19091, "process-secret",
-            address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
+            address => address == local.AwgMeshIp ? "mesh999" : null, []);
 
         Assert.Equal($"router-exit-{exit.Id:N}", compiled.ExitOutboundTags[exit.Id]);
         var relay = Assert.Single(compiled.Outbounds.OfType<SocksOutboundConfig>());
@@ -627,11 +674,11 @@ public sealed class RouterRouteCompilerTests {
 
     private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,
         EntityClusterNode remote, IReadOnlyDictionary<Guid, EntityWarpAccount>? warpAccounts = null,
-        NodeWarpState? localWarpState = null) {
+        NodeWarpState? localWarpState = null, IReadOnlyList<RouterRuntimeRuleSet>? ruleSets = null) {
         return new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote],
             warpAccounts ?? new Dictionary<Guid, EntityWarpAccount>(),
             new Dictionary<Guid, EntityExternalProxy>(), localWarpState, "user", "secret", 19091,
-            "process-secret", address => address == local.AwgMeshIp ? "mesh999" : null, "/tmp/router-rulesets");
+            "process-secret", address => address == local.AwgMeshIp ? "mesh999" : null, ruleSets ?? []);
     }
 
     private static (EntityClusterNode Local, EntityClusterNode Remote) CreateNodes() {

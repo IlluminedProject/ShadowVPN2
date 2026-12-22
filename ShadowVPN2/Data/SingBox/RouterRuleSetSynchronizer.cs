@@ -1,181 +1,305 @@
+using System.ComponentModel;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text.Json;
+using Raven.Client.Exceptions;
 using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data.Routing;
+using ShadowVPN2.Entities;
+using ShadowVPN2.Entities.Routing;
 
 namespace ShadowVPN2.Data.SingBox;
 
 public sealed class RouterRuleSetSynchronizer(
-    IHttpClientFactory httpClientFactory,
+    RouterRuleSetStore store,
+    RouterRuleSetSourcePreparer preparer,
     ILogger<RouterRuleSetSynchronizer> logger) {
-    private const string CatalogFileName = "catalog.json";
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(24);
-    private readonly SemaphoreSlim catalogLock = new(1, 1);
-    private RouterCatalogResponse? catalog;
-    private DateTimeOffset catalogLoadedAt;
+    private readonly SemaphoreSlim syncLock = new(1, 1);
 
-    public async Task<RouterCatalogResponse> GetCatalogAsync(string directory,
-        bool forceRefresh = false, CancellationToken cancellationToken = default) {
-        Directory.CreateDirectory(directory);
-        await catalogLock.WaitAsync(cancellationToken);
-        try {
-            if (!forceRefresh && catalog is not null && DateTimeOffset.UtcNow - catalogLoadedAt < RefreshInterval)
-                return catalog;
-
-            var diskPath = Path.Combine(directory, CatalogFileName);
-            if (!forceRefresh && catalog is null && File.Exists(diskPath) &&
-                DateTimeOffset.UtcNow - File.GetLastWriteTimeUtc(diskPath) < RefreshInterval) {
-                var cached = await ReadCatalogAsync(diskPath, cancellationToken);
-                if (cached is not null) {
-                    catalog = cached;
-                    catalogLoadedAt = File.GetLastWriteTimeUtc(diskPath);
-                    return cached;
-                }
-            }
-
-            try {
-                var refreshed = await DownloadCatalogAsync(cancellationToken);
-                var temporary = diskPath + ".tmp-" + Guid.NewGuid().ToString("N");
-                try {
-                    await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(refreshed), cancellationToken);
-                    var verified = await ReadCatalogAsync(temporary, cancellationToken)
-                                   ?? throw new InvalidDataException("Downloaded router catalog is invalid");
-                    File.Move(temporary, diskPath, true);
-                    catalog = verified;
-                    catalogLoadedAt = DateTimeOffset.UtcNow;
-                    return verified;
-                }
-                finally {
-                    if (File.Exists(temporary)) File.Delete(temporary);
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-                throw;
-            }
-            catch (Exception exception) {
-                var fallback = catalog ?? await ReadCatalogAsync(diskPath, cancellationToken);
-                if (fallback is null) throw;
-                logger.LogWarning(exception, "Failed to refresh router catalog; keeping previous copy");
-                catalog = fallback;
-                catalogLoadedAt = File.Exists(diskPath) ? File.GetLastWriteTimeUtc(diskPath) : DateTimeOffset.UtcNow;
-                return fallback;
-            }
-        }
-        finally {
-            catalogLock.Release();
-        }
+    public async Task<RouterRuleSetIndexResponse> GetRuleSetIndexAsync(CancellationToken cancellationToken = default) {
+        var index = await store.LoadAsync(cancellationToken);
+        return ToResponse(index);
     }
 
-    public async Task<RouterRuleSetRefreshResponse> SynchronizeAsync(IEnumerable<RouterRuleSet> ruleSets,
-        string directory, IEnumerable<Guid>? requiredRuleSetIds = null, bool forceRefresh = false,
+    public Task<RouterRuleSetRefreshResponse> SynchronizeAsync(IReadOnlyList<RouterRuleSetSource> sources,
+        string directory, IEnumerable<RouterRuleSetReference> requiredReferences, bool forceRefresh = false,
         CancellationToken cancellationToken = default) {
-        Directory.CreateDirectory(directory);
-        var required = requiredRuleSetIds?.ToHashSet() ?? [];
-        var refreshed = 0;
-        var failed = 0;
-        foreach (var ruleSet in ruleSets) {
-            cancellationToken.ThrowIfCancellationRequested();
-            try {
-                if (await SynchronizeAsync(ruleSet, directory, forceRefresh, cancellationToken)) refreshed++;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-                throw;
-            }
-            catch (Exception exception) when (!required.Contains(ruleSet.Id)) {
-                failed++;
-                logger.LogWarning(exception, "Failed to refresh unused router rule set {RuleSetName}", ruleSet.Name);
-            }
-        }
-
-        return new RouterRuleSetRefreshResponse { Refreshed = refreshed, Failed = failed };
+        return SynchronizeAsync(directory, _ => (sources, requiredReferences.ToArray(), true), forceRefresh, false,
+            cancellationToken);
     }
 
-    private async Task<bool> SynchronizeAsync(RouterRuleSet ruleSet, string directory, bool forceRefresh,
-        CancellationToken cancellationToken) {
-        var destination = GetPath(directory, ruleSet);
-        var existingIsValid = await RouterRuleSetFileValidator.IsValidAsync(destination, ruleSet.Format,
-            cancellationToken);
-        if (!forceRefresh && existingIsValid &&
-            DateTimeOffset.UtcNow - File.GetLastWriteTimeUtc(destination) < RefreshInterval)
-            return false;
+    internal Task<RouterRuleSetRefreshResponse> SynchronizeConfigurationAsync(string directory, bool forceRefresh,
+        bool staleOnly, CancellationToken cancellationToken,
+        Action<EntityGlobalConfiguration>? updateConfiguration = null) {
+        return SynchronizeAsync(directory, configuration => {
+            updateConfiguration?.Invoke(configuration);
+            var router = configuration.Router;
+            if (staleOnly && !router.Enabled) return null;
+            return (router.RuleSetSources, router.Enabled
+                ? router.Rules.Where(rule => rule.Enabled)
+                    .SelectMany(rule => RouterRuleTargetParser.Parse(rule.TargetsText).RuleSetReferences).ToArray()
+                : [], router.Enabled || forceRefresh);
+        }, forceRefresh, staleOnly, cancellationToken);
+    }
 
-        if (!existingIsValid && File.Exists(destination))
-            File.Delete(destination);
-
-        var source = GetUri(ruleSet);
-        var temporary = destination + ".tmp-" + Guid.NewGuid().ToString("N");
+    private async Task<RouterRuleSetRefreshResponse> SynchronizeAsync(string directory,
+        Func<EntityGlobalConfiguration, (IReadOnlyList<RouterRuleSetSource> Sources, RouterRuleSetReference[] References
+            , bool IndexSources)?> select,
+        bool forceRefresh, bool staleOnly, CancellationToken cancellationToken) {
+        await syncLock.WaitAsync(cancellationToken);
         try {
-            using var client = httpClientFactory.CreateClient(nameof(RouterRuleSetSynchronizer));
-            using var response = await SendWithRedirectsAsync(client, source, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            await using (var input = await response.Content.ReadAsStreamAsync(cancellationToken))
-            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                             81920, true)) {
-                await input.CopyToAsync(output, cancellationToken);
-                await output.FlushAsync(cancellationToken);
+            for (var attempt = 0;; attempt++) {
+                var snapshot = await store.LoadSnapshotAsync(cancellationToken);
+                if (select(snapshot.Configuration) is not { } selection) return new RouterRuleSetRefreshResponse();
+                try {
+                    return await SynchronizeSnapshotAsync(snapshot, selection.Sources, selection.References, directory,
+                        forceRefresh, staleOnly, selection.IndexSources, cancellationToken);
+                }
+                catch (ConcurrencyException) when (attempt < 2) { }
             }
-
-            if (!await RouterRuleSetFileValidator.IsValidAsync(temporary, ruleSet.Format, cancellationToken))
-                throw new InvalidDataException($"Downloaded router rule set is invalid: {ruleSet.Name}");
-
-            File.Move(temporary, destination, true);
-            return true;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
-            throw;
-        }
-        catch (Exception exception) when (existingIsValid) {
-            logger.LogWarning(exception, "Failed to refresh router rule set {RuleSetName}; keeping previous copy",
-                ruleSet.Name);
-            return false;
-        }
-        catch (Exception exception) {
-            logger.LogError(exception, "Failed to refresh router rule set {RuleSetName}", ruleSet.Name);
-            throw;
         }
         finally {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            syncLock.Release();
         }
     }
 
-    private async Task<RouterCatalogResponse> DownloadCatalogAsync(CancellationToken cancellationToken) {
-        using var client = httpClientFactory.CreateClient(nameof(RouterRuleSetSynchronizer));
-        using var root = await DownloadTreeAsync(client,
-            new Uri("https://api.github.com/repos/MetaCubeX/meta-rules-dat/git/trees/sing"), cancellationToken);
-        var geoTree = root.RootElement.GetProperty("tree").EnumerateArray()
-            .Single(entry => entry.GetProperty("path").GetString() == "geo");
-        var geoTreeSha = geoTree.GetProperty("sha").GetString()
-                         ?? throw new InvalidDataException("GitHub tree response has no geo tree SHA");
-        using var geo = await DownloadTreeAsync(client,
-            new Uri($"https://api.github.com/repos/MetaCubeX/meta-rules-dat/git/trees/{geoTreeSha}"),
-            cancellationToken);
-        var geoIpSha = FindTreeSha(geo, "geoip");
-        var geoSiteSha = FindTreeSha(geo, "geosite");
-        using var geoIp = await DownloadTreeAsync(client,
-            new Uri($"https://api.github.com/repos/MetaCubeX/meta-rules-dat/git/trees/{geoIpSha}?recursive=1"),
-            cancellationToken);
-        using var geoSite = await DownloadTreeAsync(client,
-            new Uri($"https://api.github.com/repos/MetaCubeX/meta-rules-dat/git/trees/{geoSiteSha}?recursive=1"),
-            cancellationToken);
-        return new RouterCatalogResponse {
-            GeoIp = ParseCatalogEntries(geoIp, RouterRuleSetSource.GeoIpCatalog, string.Empty),
-            GeoSite = ParseCatalogEntries(geoSite, RouterRuleSetSource.GeoSiteCatalog, string.Empty)
+    private async Task<RouterRuleSetRefreshResponse> SynchronizeSnapshotAsync(RouterRuleSetStore.Snapshot snapshot,
+        IReadOnlyList<RouterRuleSetSource> sources, RouterRuleSetReference[] references, string directory,
+        bool forceRefresh, bool staleOnly, bool indexSources, CancellationToken cancellationToken) {
+        string? workingDirectory = null;
+        try {
+            var previous = snapshot.Index;
+            var next = new EntityRouterRuleSetIndex();
+            var statuses = new List<RouterRuleSetSourceStatus>(sources.Count);
+            var refreshedSourceIds = new HashSet<Guid>();
+            var changed = false;
+            var artifacts = new List<RouterRuleSetArtifact>();
+            var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+            var prepared = new Dictionary<Guid, RouterPreparedRuleSetSource>();
+            var previousStatuses = ToResponse(previous).Sources.ToDictionary(status => status.SourceId);
+            var previousArtifacts = previous.Artifacts.ToDictionary(artifact => artifact.Tag,
+                StringComparer.OrdinalIgnoreCase);
+            var now = DateTimeOffset.UtcNow;
+            foreach (var source in sources.Where(source => source.Enabled)) {
+                var fingerprint = RouterRuleSetSourceFingerprint.Compute(source);
+                previousStatuses.TryGetValue(source.Id, out var old);
+                if (old?.Fingerprint != fingerprint) old = null;
+                changed |= old is not null &&
+                           (old.SourceName != source.Name || previous.SourceFingerprints is not null);
+                if (!forceRefresh && (!indexSources ||
+                                      (old is { Error: null, LastSyncedAt: { } lastSync } &&
+                                       now - lastSync < RefreshInterval))) {
+                    if (old is not null) statuses.Add(CreateStatus(source, old.Tags, old.LastSyncedAt, old.Error));
+                    continue;
+                }
+
+                try {
+                    var result = await PrepareAsync(source);
+                    statuses.Add(CreateStatus(source, result.Tags, now, null));
+                    refreshedSourceIds.Add(source.Id);
+                    changed = true;
+                }
+                catch (Exception exception) when (IsSourceError(exception)) {
+                    logger.LogWarning(exception, "Failed to index router rule-set source {SourceName}", source.Name);
+                    statuses.Add(CreateStatus(source, old?.Tags ?? [], old?.LastSyncedAt, exception.Message));
+                    changed |= old?.Error != exception.Message;
+                }
+            }
+
+            if (staleOnly && !changed && statuses.Count == previous.Sources.Count) {
+                return new RouterRuleSetRefreshResponse {
+                    Failed = statuses.Count(status => status.Error is not null)
+                };
+            }
+
+            next.Sources = statuses;
+            var required = ResolveRequired(sources, ToResponse(next), references);
+            // A lazy fetch can change tag ownership. Resolve again before retaining or building any artifacts.
+            while (true) {
+                var reindexed = false;
+                foreach (var (tag, winner) in required) {
+                    var source = winner.Source;
+                    if (prepared.ContainsKey(source.Id) || FindCachedArtifact(tag, source.Id) is not null) continue;
+                    try {
+                        var sourceData = await PrepareAsync(source);
+                        var statusIndex = statuses.FindIndex(status => status.SourceId == source.Id);
+                        statuses[statusIndex] = CreateStatus(source, sourceData.Tags, now, null);
+                        refreshedSourceIds.Add(source.Id);
+                        reindexed = true;
+                    }
+                    catch (Exception exception) when (IsSourceError(exception)) {
+                        throw new RouterRuleSetSynchronizationException(
+                            $"Rule set '{tag}' could not be prepared from '{source.Name}': {exception.Message}",
+                            exception);
+                    }
+                }
+
+                if (!reindexed) break;
+                required = ResolveRequired(sources, ToResponse(next), references);
+            }
+
+            foreach (var (tag, winner) in required) {
+                var source = winner.Source;
+                var sourceStatus = statuses.First(status => status.SourceId == source.Id);
+                var cached = FindCachedArtifact(tag, source.Id);
+                if (cached is not null && !refreshedSourceIds.Contains(source.Id)) {
+                    artifacts.Add(cached);
+                    continue;
+                }
+
+                try {
+                    var built = await prepared[source.Id].CompileAsync(tag, cancellationToken);
+                    await using var file = RouterRuleSetStore.OpenRead(built.Path);
+                    var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, cancellationToken));
+                    paths.TryAdd(hash, built.Path);
+                    artifacts.Add(new RouterRuleSetArtifact {
+                        Tag = tag,
+                        SourceId = source.Id,
+                        Sha256 = hash,
+                        Format = built.Format,
+                        SizeBytes = file.Length,
+                        UpdatedAt = now
+                    });
+                }
+                catch (Exception exception) when (exception is not RouterRuleSetSynchronizationException &&
+                                                  IsSourceError(exception)) {
+                    logger.LogWarning(exception, "Failed to prepare router rule-set tag {Tag} from {SourceName}",
+                        tag, source.Name);
+                    statuses[statuses.IndexOf(sourceStatus)] = CreateStatus(source, sourceStatus.Tags,
+                        sourceStatus.LastSyncedAt, exception.Message);
+                    if (cached is null) {
+                        throw new RouterRuleSetSynchronizationException(
+                            $"Rule set '{tag}' could not be prepared from '{source.Name}': {exception.Message}",
+                            exception);
+                    }
+
+                    artifacts.Add(cached);
+                }
+            }
+
+            next.Artifacts = artifacts;
+            await store.SaveAsync(snapshot, next, paths, cancellationToken);
+            var failed = statuses.Count(status => status.Error is not null);
+            return new RouterRuleSetRefreshResponse { Refreshed = refreshedSourceIds.Count, Failed = failed };
+
+            RouterRuleSetArtifact? FindCachedArtifact(string tag, Guid sourceId) {
+                var artifact = previousArtifacts.GetValueOrDefault(tag);
+                return artifact?.SourceId == sourceId &&
+                       previousStatuses.GetValueOrDefault(sourceId)?.Fingerprint ==
+                       statuses.First(status => status.SourceId == sourceId).Fingerprint
+                    ? artifact
+                    : null;
+            }
+
+            async Task<RouterPreparedRuleSetSource> PrepareAsync(RouterRuleSetSource source) {
+                workingDirectory ??= Path.Combine(directory, $"prepare-{Guid.NewGuid():N}");
+                var sourceDirectory = Path.Combine(workingDirectory, source.Id.ToString("N"));
+                Directory.CreateDirectory(sourceDirectory);
+                var result = await preparer.PrepareAsync(source, sourceDirectory, cancellationToken);
+                prepared.Add(source.Id, result);
+                return result;
+            }
+        }
+        finally {
+            if (workingDirectory is not null) Directory.Delete(workingDirectory, true);
+        }
+    }
+
+    public async Task<IReadOnlyList<RouterRuntimeRuleSet>> MaterializeAsync(IReadOnlyList<RouterRuleSetSource> sources,
+        string directory, IEnumerable<RouterRuleSetReference> references, CancellationToken cancellationToken) {
+        var index = await store.LoadAsync(cancellationToken);
+        var response = ToResponse(index);
+        var required = ResolveRequired(sources, response, references);
+        var artifacts = index.Artifacts.ToDictionary(artifact => artifact.Tag, StringComparer.OrdinalIgnoreCase);
+        var statuses = response.Sources.ToDictionary(status => status.SourceId);
+        var materialized = new List<RouterRuntimeRuleSet>(required.Count);
+        foreach (var (tag, winner) in required) {
+            if (!artifacts.TryGetValue(tag, out var artifact) || artifact.SourceId != winner.Source.Id ||
+                statuses.GetValueOrDefault(artifact.SourceId)?.Fingerprint !=
+                RouterRuleSetSourceFingerprint.Compute(winner.Source))
+                throw new InvalidOperationException($"Rule-set artifact '{tag}' is missing for '{winner.Source.Name}'");
+            var path = await store.MaterializeAsync(artifact, directory, cancellationToken);
+            materialized.Add(new RouterRuntimeRuleSet(tag, artifact.Format, path));
+        }
+
+        PruneLocalCache(directory, index.Artifacts);
+        return materialized;
+    }
+
+    private void PruneLocalCache(string directory, IReadOnlyList<RouterRuleSetArtifact> artifacts) {
+        if (!Directory.Exists(directory)) return;
+        var active = artifacts.Select(artifact => artifact.Sha256).ToHashSet(StringComparer.Ordinal);
+        var cutoff = DateTime.UtcNow - RefreshInterval;
+        foreach (var path in Directory.EnumerateFiles(directory)) {
+            if (Path.GetExtension(path) is not (".srs" or ".json")) continue;
+            var hash = Path.GetFileNameWithoutExtension(path);
+            if (hash.Length != 64 || !hash.All(char.IsAsciiHexDigitLower) || active.Contains(hash) ||
+                File.GetLastWriteTimeUtc(path) >= cutoff) continue;
+            try {
+                File.Delete(path);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) {
+                logger.LogWarning(exception, "Could not remove unused local rule-set artifact {Hash}", hash);
+            }
+        }
+    }
+
+    private static IReadOnlyDictionary<string, RouterRuleSetResolvedTag> ResolveRequired(
+        IReadOnlyList<RouterRuleSetSource> sources, RouterRuleSetIndexResponse index,
+        IEnumerable<RouterRuleSetReference> references) {
+        try {
+            return RouterRuleSetTagResolver.ResolveRequired(RouterRuleSetTagResolver.Resolve(sources, index),
+                references);
+        }
+        catch (InvalidOperationException exception) {
+            throw new RouterRuleSetSynchronizationException(exception.Message, exception);
+        }
+    }
+
+    private static RouterRuleSetIndexResponse ToResponse(EntityRouterRuleSetIndex index) {
+        return new RouterRuleSetIndexResponse {
+            Sources = index.SourceFingerprints is not { Count: > 0 } fingerprints
+                ? index.Sources
+                : index.Sources.Select(status => status.Fingerprint is not null
+                    ? status
+                    : new RouterRuleSetSourceStatus {
+                        SourceId = status.SourceId,
+                        SourceName = status.SourceName,
+                        LastSyncedAt = status.LastSyncedAt,
+                        Error = status.Error,
+                        Tags = status.Tags,
+                        SupportsAttributes = status.SupportsAttributes,
+                        SupportsPrebuiltAttributes = status.SupportsPrebuiltAttributes,
+                        Fingerprint = fingerprints.GetValueOrDefault(status.SourceId)
+                    }).ToArray(),
+            Artifacts = index.Artifacts
         };
     }
 
-    private static string FindTreeSha(JsonDocument tree, string directoryName) {
-        return tree.RootElement.GetProperty("tree").EnumerateArray()
-                   .Single(entry => entry.GetProperty("path").GetString() == directoryName)
-                   .GetProperty("sha").GetString()
-               ?? throw new InvalidDataException($"GitHub tree response has no SHA for {directoryName}");
+    private static RouterRuleSetSourceStatus CreateStatus(RouterRuleSetSource source,
+        IReadOnlyList<RouterRuleSetTag> tags, DateTimeOffset? lastSynced, string? error) {
+        return new RouterRuleSetSourceStatus {
+            SourceId = source.Id,
+            SourceName = source.Name,
+            Fingerprint = RouterRuleSetSourceFingerprint.Compute(source),
+            Tags = tags,
+            LastSyncedAt = lastSynced,
+            Error = error,
+            SupportsAttributes = tags.Any(tag => tag.SupportsAttributes),
+            SupportsPrebuiltAttributes = tags.Any(tag => tag.SupportsPrebuiltAttributes)
+        };
     }
 
-    private static async Task<JsonDocument> DownloadTreeAsync(HttpClient client, Uri uri,
-        CancellationToken cancellationToken) {
-        using var response = await SendWithRedirectsAsync(client, uri, cancellationToken,
-            request => request.Headers.UserAgent.ParseAdd("ShadowVPN2"));
-        response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+    private static bool IsSourceError(Exception exception) {
+        return exception is HttpRequestException or IOException or
+                   InvalidDataException or JsonException
+                   or FormatException or TimeoutException
+                   or InvalidOperationException or
+                   RouterRuleSetSynchronizationException
+                   or Win32Exception ||
+               (exception is OperationCanceledException cancellation &&
+                cancellation.InnerException is TimeoutException);
     }
 
     internal static async Task<HttpResponseMessage> SendWithRedirectsAsync(HttpClient client, Uri uri,
@@ -205,70 +329,8 @@ public sealed class RouterRuleSetSynchronizer(
     }
 
     private static bool IsRedirect(HttpStatusCode statusCode) {
-        return statusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or
-            HttpStatusCode.RedirectMethod or HttpStatusCode.TemporaryRedirect or
+        return statusCode is HttpStatusCode.MovedPermanently or
+            HttpStatusCode.Redirect or HttpStatusCode.RedirectMethod or HttpStatusCode.TemporaryRedirect or
             HttpStatusCode.PermanentRedirect;
-    }
-
-    internal static IReadOnlyList<RouterCatalogEntry> ParseCatalogEntries(JsonDocument tree,
-        RouterRuleSetSource source, string prefix) {
-        if (!tree.RootElement.TryGetProperty("tree", out var entries) || entries.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("GitHub tree response does not contain a tree");
-        return entries.EnumerateArray()
-            .Where(entry => entry.TryGetProperty("type", out var type) && type.GetString() == "blob" &&
-                            entry.TryGetProperty("path", out var path) && path.GetString() is { } value &&
-                            value.StartsWith(prefix, StringComparison.Ordinal) &&
-                            value.EndsWith(".srs", StringComparison.Ordinal) &&
-                            !value[prefix.Length..^4].Contains('/'))
-            .Select(entry => entry.GetProperty("path").GetString()![prefix.Length..^4])
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)
-            .Select(name => new RouterCatalogEntry { Name = name, Source = source })
-            .ToList();
-    }
-
-    private static async Task<RouterCatalogResponse?> ReadCatalogAsync(string path,
-        CancellationToken cancellationToken) {
-        if (!File.Exists(path)) return null;
-        try {
-            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                4096, true);
-            var value = await JsonSerializer.DeserializeAsync<RouterCatalogResponse>(stream,
-                cancellationToken: cancellationToken);
-            return value is not null && value.GeoIp.Count > 0 && value.GeoSite.Count > 0 ? value : null;
-        }
-        catch (JsonException) {
-            return null;
-        }
-        catch (IOException) {
-            return null;
-        }
-    }
-
-    internal static string GetPath(string directory, RouterRuleSet ruleSet) {
-        return Path.Combine(directory, ruleSet.Id.ToString("N") +
-                                       (ruleSet.Format == RouterRuleSetFormat.Binary ? ".srs" : ".json"));
-    }
-
-    internal static Uri GetUri(RouterRuleSet ruleSet) {
-        if (ruleSet.Source == RouterRuleSetSource.CustomUrl) {
-            if (!Uri.TryCreate(ruleSet.Url, UriKind.Absolute, out var custom) || custom.Scheme != Uri.UriSchemeHttps ||
-                !(custom.AbsolutePath.EndsWith(".srs", StringComparison.OrdinalIgnoreCase) ||
-                  custom.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) ||
-                (ruleSet.Format == RouterRuleSetFormat.Binary &&
-                 !custom.AbsolutePath.EndsWith(".srs", StringComparison.OrdinalIgnoreCase)) ||
-                (ruleSet.Format == RouterRuleSetFormat.Source &&
-                 !custom.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase))) {
-                throw new InvalidOperationException(
-                    "Custom router rule-set URL extension must match its selected format");
-            }
-
-            return custom;
-        }
-
-        var category = ruleSet.Source == RouterRuleSetSource.GeoIpCatalog ? "geoip" : "geosite";
-        var name = Uri.EscapeDataString(ruleSet.CatalogName ??
-                                        throw new InvalidOperationException("Catalog name is required"));
-        return new Uri($"https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/{category}/{name}.srs");
     }
 }

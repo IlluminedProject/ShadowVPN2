@@ -42,14 +42,12 @@ public sealed class RouterSingBoxExtension(
         var nodes = await session.Advanced.LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/",
             pageSize: int.MaxValue, token: cancellationToken).Then(entities => entities.ToList());
         var router = global.Router;
-        if (router.Enabled) {
-            var localNodeId = localConfiguration.Value.NodeId;
-            var requiredRuleSets = router.Rules
-                .Where(rule => rule.Enabled && RouterRouteCompiler.IsRuleApplicable(rule, localNodeId))
-                .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
-                .Distinct();
-            await ruleSetSynchronizer.SynchronizeAsync(router.RuleSets, RuleSetDirectory, requiredRuleSets,
-                cancellationToken: cancellationToken);
+        var localNodeId = localConfiguration.Value.NodeId;
+        var applicableRules = RouterRouteCompiler.ParseApplicableRules(router, localNodeId);
+        IReadOnlyList<RouterRuntimeRuleSet> ruleSets = [];
+        if (applicableRules.Any(item => item.Targets.RuleSetReferences.Count != 0)) {
+            ruleSets = await ruleSetSynchronizer.MaterializeAsync(router.RuleSetSources, RuleSetDirectory,
+                applicableRules.SelectMany(item => item.Targets.RuleSetReferences), cancellationToken);
         }
 
         var localWarpState = warpPoolService.State;
@@ -61,9 +59,9 @@ public sealed class RouterSingBoxExtension(
             .Select(target => target.ExternalProxyId)
             .Distinct();
         var externalProxies = await externalProxyService.LoadAsync(externalProxyIds, cancellationToken);
-        compilation = compiler.Compile(router, localConfiguration.Value.NodeId, nodes, warpAccounts, externalProxies,
+        compilation = compiler.Compile(router, localNodeId, nodes, warpAccounts, externalProxies,
             localWarpState, global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword,
-            runtimeEndpoint.ProbePort, runtimeEndpoint.Secret, FindInterface, RuleSetDirectory);
+            runtimeEndpoint.ProbePort, runtimeEndpoint.Secret, FindInterface, ruleSets, applicableRules);
 
         pendingRouter = router.Enabled ? router : null;
         if (!router.Enabled) {

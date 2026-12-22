@@ -130,6 +130,9 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<RouterRouteCompiler>();
         builder.Services.AddHttpClient(nameof(RouterRuleSetSynchronizer))
             .ConfigurePrimaryHttpMessageHandler(RouterRuleSetHttpHandler.Create);
+        builder.Services.AddSingleton<IRouterRuleSetCli, RouterRuleSetCli>();
+        builder.Services.AddSingleton<RouterRuleSetSourcePreparer>();
+        builder.Services.AddSingleton<RouterRuleSetStore>();
         builder.Services.AddSingleton<RouterRuleSetSynchronizer>();
         builder.Services.AddSingleton<RouterRuntimeClient>();
 

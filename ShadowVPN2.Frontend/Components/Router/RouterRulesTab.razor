@@ -37,7 +37,7 @@
                 @foreach (var rule in ScopedRules)
                 {
                     <tr class="router-rule-row @(rule.Enabled ? null : "router-rule-row--disabled")"
-                        data-rule-id="@rule.Id" @key="rule.Id">
+                        data-reorder-id="@rule.Id" @key="rule.Id">
                         <td class="router-rule-row__handle-cell">
                             @if (_selectedNodeId is null)
                             {
@@ -103,7 +103,7 @@
 {
     <RouterRuleDrawer Rule="_editingRule"
                       Nodes="Nodes"
-                      RuleSets="Model.RuleSets"
+                      RuleSetEntries="RuleSetEntries" HasRuleSetIndex="HasRuleSetIndex"
                       Exits="Model.Exits"
                       Groups="Model.Groups"
                       Changed="NotifyChanged"
@@ -131,6 +131,8 @@
 @code {
     [Parameter][EditorRequired] public RouterSettingsDto Model { get; set; } = new();
     [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter] public IReadOnlyList<RouterRuleSetResolvedTag> RuleSetEntries { get; set; } = [];
+    [Parameter] public bool HasRuleSetIndex { get; set; }
     [Parameter] public EventCallback Changed { get; set; }
 
     private RouterRule? _editingRule;
@@ -256,11 +258,15 @@
 
     private static IEnumerable<string> ConditionBadges(RouterRule rule)
     {
-        if (rule.Domains.Count + rule.DomainSuffixes.Count > 0) yield return "Domains";
-        if (rule.DestinationCidrs.Count > 0) yield return "CIDRs";
+        var targets = RouterRuleTargetParser.Parse(rule.TargetsText);
+        if (targets.Domains.Count + targets.DomainSuffixes.Count + targets.DomainKeywords.Count + targets.DomainRegexes.Count > 0) yield return "Domains";
+        if (targets.DestinationCidrs.Count > 0) yield return "CIDRs";
+        if (targets.RuleSetTags.Count > 0) yield return "Rule sets";
+        if (targets.Errors.Count > 0) yield return "Invalid targets";
         if (rule.DestinationPorts.Count > 0) yield return "Ports";
-        if (rule.Networks.Count > 0) yield return "Network";
-        if (rule.GeoIpRuleSetIds.Count + rule.GeoSiteRuleSetIds.Count + rule.CustomRuleSetIds.Count > 0) yield return "Rule sets";
+        if (rule.Networks.Count > 0) yield return "Networks";
+        if (rule.Protocols.Count > 0) yield return "Protocols";
+        if (rule.Invert) yield return "Inverted";
     }
 
     private string RouteLabel(RouterRoute route) => route.Kind switch

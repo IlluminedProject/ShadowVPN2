@@ -60,7 +60,7 @@ public sealed class RouterRuntimeServiceTests {
         router.DefaultRoute.TargetId = router.Exits[0].Id;
         var compilation = new RouterRouteCompiler().Compile(router, local.NodeId, [local],
             new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy>(), null,
-            "relay", "password", 1080, "secret", _ => null, Path.GetTempPath());
+            "relay", "password", 1080, "secret", _ => null, []);
         using var runtime = CreateRuntime(local.NodeId, api.Endpoint);
         await using var extension = new RouterSingBoxExtension(null!, Options.Create(new LocalConfiguration {
             NodeId = local.NodeId
@@ -217,7 +217,7 @@ public sealed class RouterRuntimeServiceTests {
         }
 
         return compiler.Compile(router, local.NodeId, [local], accounts, new Dictionary<Guid, EntityExternalProxy>(),
-            warpState, "relay", "password", endpoint.ProbePort, endpoint.Secret, _ => null, Path.GetTempPath());
+            warpState, "relay", "password", endpoint.ProbePort, endpoint.Secret, _ => null, []);
     }
 
     private static NodeWarpState WarpState(string tag) {
@@ -269,7 +269,7 @@ public sealed class RouterRuntimeServiceTests {
                 Kind = RouterRouteKind.Group, TargetId = group.Id, FailureAction = RouterFailureAction.Block
             };
             config.Rules.Add(new RouterRule
-                { Enabled = true, Domains = ["example.test"], Route = config.DefaultRoute });
+                { Enabled = true, TargetsText = "full:example.test", Route = config.DefaultRoute });
         }
         else {
             config.DefaultRoute = new RouterRoute {
@@ -279,7 +279,7 @@ public sealed class RouterRuntimeServiceTests {
 
         var compilation = new RouterRouteCompiler().Compile(config, local.NodeId, [local],
             new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy>(), null,
-            "relay", "password", 1080, "secret", _ => null, Path.GetTempPath());
+            "relay", "password", 1080, "secret", _ => null, []);
         return (config, compilation, local.NodeId);
     }
 

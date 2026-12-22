@@ -1,5 +1,6 @@
 using System.Net;
 using FluentValidation;
+using Raven.Client.Exceptions;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data;
@@ -14,10 +15,10 @@ public sealed class RouterApplicationService(
     RouterSettingsService routerSettingsService,
     NodeService nodeService,
     RouterRuntimeService routerRuntimeService,
-    RouterRuleSetSynchronizer ruleSetSynchronizer,
     NodeWarpPoolService warpPoolService,
     ExternalProxyService externalProxyService,
-    FrontendUserContext userContext) : IRouterApplicationService {
+    FrontendUserContext userContext,
+    ILogger<RouterApplicationService> logger) : IRouterApplicationService {
     public async Task<RouterSettingsResponse> GetSettingsAsync(CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
         return await routerSettingsService.GetAsync(cancellationToken);
@@ -26,26 +27,38 @@ public sealed class RouterApplicationService(
     public async Task SaveSettingsAsync(RouterSettingsRequest request,
         CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
-        await routerSettingsService.UpdateAsync(request, cancellationToken);
+        try {
+            await routerSettingsService.UpdateAsync(request, cancellationToken);
+        }
+        catch (ValidationException exception) {
+            throw new ApplicationServiceException(HttpStatusCode.BadRequest, exception.Message, exception);
+        }
+        catch (AppException exception) {
+            throw TranslateWarpException(exception);
+        }
     }
 
-    public async Task<RouterCatalogResponse> GetCatalogAsync(CancellationToken cancellationToken = default) {
+    public async Task<RouterRuleSetIndexResponse> GetRuleSetIndexAsync(CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
-        return await ruleSetSynchronizer.GetCatalogAsync(RouterSingBoxExtension.RuleSetDirectory,
-            cancellationToken: cancellationToken);
+        try {
+            return await routerSettingsService.GetRuleSetIndexAsync(cancellationToken);
+        }
+        catch (Exception exception) when (exception is RavenException or IOException or TimeoutException) {
+            logger.LogWarning(exception, "Failed to read router rule-set index");
+            throw new ApplicationServiceException(HttpStatusCode.ServiceUnavailable,
+                "Could not load the rule-set index", exception);
+        }
     }
 
     public async Task<RouterRuleSetRefreshResponse> RefreshRuleSetsAsync(
         CancellationToken cancellationToken = default) {
         await userContext.RequirePolicyAsync(AppPermissions.Settings.Manage, cancellationToken);
-        var settings = await routerSettingsService.GetAsync(cancellationToken);
-        var requiredRuleSets = settings.Enabled
-            ? settings.Rules.Where(rule => rule.Enabled)
-                .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
-                .Distinct()
-            : [];
-        return await ruleSetSynchronizer.SynchronizeAsync(settings.RuleSets, RouterSingBoxExtension.RuleSetDirectory,
-            requiredRuleSets, true, cancellationToken);
+        try {
+            return await routerSettingsService.RefreshRuleSetsAsync(cancellationToken);
+        }
+        catch (AppException exception) {
+            throw TranslateWarpException(exception);
+        }
     }
 
     public async Task<IReadOnlyList<NodeResponse>> GetNodesAsync(CancellationToken cancellationToken = default) {

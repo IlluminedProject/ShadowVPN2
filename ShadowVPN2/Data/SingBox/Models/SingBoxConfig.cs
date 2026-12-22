@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ShadowVPN2.Contracts.Routing;
 
 namespace ShadowVPN2.Data.SingBox.Models;
 

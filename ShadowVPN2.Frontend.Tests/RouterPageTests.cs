@@ -81,41 +81,42 @@ public sealed class RouterPageTests {
     }
 
     [Fact]
-    public void Router_rule_conditions_round_trip_through_editor_snapshot() {
+    public void Reset_restores_literal_target_text_and_ordered_sources() {
         var state = new RouterEditorState();
+        const string targets = "# Keep this comment\nfull:example.com\n192.0.2.0/24\nruleset:geosite-cn\n";
         var rule = new RouterRule {
-            Domains = ["example.com"],
-            DomainSuffixes = ["example.org"],
-            DestinationCidrs = ["192.0.2.0/24", "2001:db8::/32"],
-            DestinationPorts = [
-                new RouterDestinationPortRange { From = 443, To = 443 },
-                new RouterDestinationPortRange { From = 8000, To = 8100 }
-            ],
+            TargetsText = targets,
+            DestinationPorts = [new RouterDestinationPortRange { From = 8000, To = 8100 }],
             Networks = [RouterNetwork.Tcp],
-            GeoIpRuleSetIds = [Guid.NewGuid()],
-            GeoSiteRuleSetIds = [Guid.NewGuid()],
-            CustomRuleSetIds = [Guid.NewGuid()],
-            Route = new RouterRoute { Kind = RouterRouteKind.Block }
+            Protocols = ["tls"],
+            Invert = true
         };
-        var router = new RouterSettingsDto { Rules = [rule] };
+        var first = new RouterRuleSetSource {
+            Id = Guid.NewGuid(), Name = "First", Kind = RouterRuleSetSourceKind.Inline, InlineContent = "example.org"
+        };
+        var second = new RouterRuleSetSource
+            { Id = Guid.NewGuid(), Name = "Second", Url = "https://example.org/rules.json" };
+        var router = new RouterSettingsDto { Rules = [rule], RuleSetSources = [first, second] };
         state.MarkClean(router);
-        rule.Domains.Clear();
+        rule.TargetsText = "keyword:changed";
         rule.DestinationPorts.Clear();
-        router.Rules[0].CustomRuleSetIds.Clear();
+        rule.Protocols.Clear();
+        rule.Invert = false;
+        first.InlineContent = "changed.example.org";
+        router.RuleSetSources.Reverse();
         state.MarkDirty();
 
-        var restored = state.Reset().Rules.Single();
-
-        Assert.Equal(["example.com"], restored.Domains);
-        Assert.Equal(["example.org"], restored.DomainSuffixes);
-        Assert.Equal(["192.0.2.0/24", "2001:db8::/32"], restored.DestinationCidrs);
-        Assert.Equal([(ushort)443, (ushort)8000], restored.DestinationPorts.Select(port => port.From));
-        Assert.Equal([(ushort)443, (ushort)8100], restored.DestinationPorts.Select(port => port.To));
-        Assert.Equal([RouterNetwork.Tcp], restored.Networks);
-        Assert.Single(restored.GeoIpRuleSetIds);
-        Assert.Single(restored.GeoSiteRuleSetIds);
-        Assert.Single(restored.CustomRuleSetIds);
-        Assert.Equal(RouterRouteKind.Block, restored.Route.Kind);
+        var restored = state.Reset();
+        var restoredRule = Assert.Single(restored.Rules);
+        Assert.Equal(targets, restoredRule.TargetsText);
+        Assert.Equal((ushort)8000, Assert.Single(restoredRule.DestinationPorts).From);
+        Assert.Equal((ushort)8100, Assert.Single(restoredRule.DestinationPorts).To);
+        Assert.Equal([RouterNetwork.Tcp], restoredRule.Networks);
+        Assert.Equal(["tls"], restoredRule.Protocols);
+        Assert.True(restoredRule.Invert);
+        Assert.Equal([first.Id, second.Id], restored.RuleSetSources.Select(source => source.Id));
+        Assert.Equal("example.org", restored.RuleSetSources[0].InlineContent);
+        Assert.False(state.IsDirty);
     }
 
     [Fact]

@@ -1,7 +1,13 @@
+@using System.Text.Json
+@using System.Text.Json.Serialization
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
 <RouterDrawer Title="@(string.IsNullOrWhiteSpace(Rule.Name) ? "Routing rule" : Rule.Name)"
               DeleteText="Delete rule"
+              DeleteDisabled="_portError"
               OnDelete="DeleteRequested"
-              OnClose="Closed">
+              OnClose="CloseAsync">
     <div class="router-rule-drawer">
         <div class="field">
             <label class="form-label" for="@($"rule-{Rule.Id}-name")">Name</label>
@@ -38,226 +44,241 @@
                 </fieldset>
             }
         </section>
-        <section class="router-rule-drawer__section" aria-labelledby="@($"rule-{Rule.Id}-conditions-title")">
-            <h3 class="h6" id="@($"rule-{Rule.Id}-conditions-title")">Conditions</h3>
-            <label class="form-label" for="@($"rule-{Rule.Id}-tokens")">Rule condition tags</label>
-            <div class="router-rule-tokenbox" @onclick="FocusInput">
-                @foreach (var token in Tokens)
+        @{ var targets = RouterRuleTargetParser.Parse(Rule.TargetsText); }
+        <section class="router-rule-drawer__section">
+            <label class="form-label mb-0 fw-semibold" for="@($"rule-{Rule.Id}-targets")">Match targets (OR)</label>
+            <textarea id="@($"rule-{Rule.Id}-targets")" class="form-control font-monospace" rows="8" wrap="off"
+                      @ref="_targetsElement" spellcheck="false" aria-autocomplete="list" aria-expanded="false"
+                      aria-controls="@($"rule-{Rule.Id}-suggestions")"
+                      aria-describedby="@($"rule-{Rule.Id}-targets-help")"
+                      @bind="Rule.TargetsText" @bind:event="oninput" @bind:after="NotifyChanged"></textarea>
+            <ul @ref="_suggestionList" id="@($"rule-{Rule.Id}-suggestions")" class="list-group target-suggestions"
+                role="listbox" aria-label="Target suggestions" hidden></ul>
+            <p class="form-text mb-0" id="@($"rule-{Rule.Id}-targets-help")">One target per line. Start a comment with
+                #. For supported tags, append <code>@@attribute</code> or <code>@@!attribute</code>.</p>
+            <div class="target-diagnostics" role="region" aria-label="Target diagnostics" tabindex="0">
+                <p class="small text-body-secondary mb-0">@targets.RuleSetTags.Count rule sets
+                    · @targets.DomainSuffixes.Count suffixes · @targets.Domains.Count exact
+                    · @targets.DomainKeywords.Count keywords · @targets.DomainRegexes.Count regexes
+                    · @targets.DestinationCidrs.Count CIDRs</p>
+                <ValidationMessage For="() => Rule.TargetsText"/>
+                @foreach (var error in targets.Errors)
                 {
-                    <span class="badge @(token.IsValid ? "text-bg-secondary" : "text-bg-danger")" title="@token.Error"
-                          @key="token.Text">@token.Text</span>
+                    <div class="small text-danger">Line @error.LineNumber: @error.Message</div>
                 }
-                <input @ref="_input" id="@($"rule-{Rule.Id}-tokens")" class="router-rule-tokenbox__input"
-                       value="@_draft" @oninput="DraftChanged" @onkeydown="HandleKeyDown" aria-autocomplete="list"
-                       aria-expanded="@(Suggestions.Count > 0)" aria-controls="@($"rule-{Rule.Id}-suggestions")"/>
-            </div>
-            <div class="form-text">Use domain:, full:, suffix:, keyword:, cidr:, port:, proto:, inbound:, auth:, or
-                ruleset:. Lines may contain # comments; @@attributes are shown as unsupported source metadata. Enter or
-                comma adds a tag; Backspace removes the last.
-            </div>
-            @if (Suggestions.Count > 0)
-            {
-                <div id="@($"rule-{Rule.Id}-suggestions")" class="list-group router-rule-suggestions" role="listbox">
-                    @for (var index = 0; index < Suggestions.Count; index++)
+                @if (HasRuleSetIndex)
+                {
+                    @foreach (var reference in targets.RuleSetReferences)
                     {
-                        var suggestion = Suggestions[index];
-                        <button type="button" class="list-group-item list-group-item-action" role="option"
-                                aria-selected="@(index == _suggestionIndex)" @onclick="() => AddText(suggestion.Text)">
-                            <span class="font-monospace">@suggestion.Text</span><span
-                                class="small text-body-secondary ms-2">@suggestion.Description @suggestion.Metadata</span>
-                        </button>
+                        if (!RouterRuleSetTagResolver.TryResolve(RuleSetEntries, reference.Tag, out _, out _, out var error))
+                        {
+                            <div class="small text-warning-emphasis">Line @reference.LineNumber: @error</div>
+                        }
                     }
-                </div>
-            }
-            <div class="small text-body-secondary" role="status">
-                @Preview
-                @if (Tokens.Count == 0)
-                {
-                    <span class="text-warning"> · Rule has no conditions</span>
-                }
-                @if (Tokens.Any(token => token.Kind == "ruleset" && !RuleSets.Any(set => set.Name.Equals(token.Value, StringComparison.OrdinalIgnoreCase))))
-                {
-                    <span class="text-warning"> · Unknown rule-set tag</span>
                 }
             </div>
-            <fieldset>
-                <legend class="form-label">Networks</legend>
-                <div class="d-flex gap-3 flex-wrap">
-                    @foreach (var network in Enum.GetValues<RouterNetwork>())
-                    {
-                        <div class="form-check"><input id="@($"rule-{Rule.Id}-network-{network}")"
-                                                       class="form-check-input" type="checkbox"
-                                                       checked="@Rule.Networks.Contains(network)"
-                                                       @onchange="args => ToggleNetworkAsync(network, args.Value is true)"/><label
-                                class="form-check-label" for="@($"rule-{Rule.Id}-network-{network}")">@network</label>
-                        </div>
-                    }
-                </div>
-            </fieldset>
         </section>
+        <details open="@_openFilters">
+            <summary class="fw-semibold">Traffic filters (AND)</summary>
+            <div class="d-grid gap-3 mt-3">
+                <fieldset>
+                    <legend class="form-label">Network</legend>
+                    <div class="d-flex flex-wrap gap-3">
+                        @foreach (var network in Enum.GetValues<RouterNetwork>())
+                        {
+                            <label class="form-check"><input class="form-check-input" type="checkbox"
+                                                             checked="@Rule.Networks.Contains(network)"
+                                                             @onchange="args => ToggleNetworkAsync(network, args.Value is true)"/>
+                                @network.ToString().ToUpperInvariant()</label>
+                        }
+                        @if (Rule.Networks.Count == 0)
+                        {
+                            <span class="text-body-secondary">Any</span>
+                        }
+                    </div>
+                </fieldset>
+                <div>
+                    <label class="form-label" for="@($"rule-{Rule.Id}-ports")">Destination ports (optional)</label>
+                    <input id="@($"rule-{Rule.Id}-ports")" class="form-control" placeholder="80, 443, 8000-8100"
+                           data-dialog-prevent-enter-submit
+                           @bind="_ports" @bind:event="oninput" @bind:after="UpdatePortsAsync"
+                           aria-invalid="@(_portError ? "true" : "false")"/>
+                    <ValidationMessage For="() => Rule.DestinationPorts"/>
+                </div>
+                <div>
+                    <RouterProtocolPicker Id="@($"rule-{Rule.Id}-protocols")" Selected="Rule.Protocols"
+                                          Changed="NotifyChanged"/>
+                    <ValidationMessage For="() => Rule.Protocols"/>
+                </div>
+                <div class="form-check form-switch">
+                    <InputCheckbox id="@($"rule-{Rule.Id}-invert")" class="form-check-input" @bind-Value="Rule.Invert"
+                                   @bind-Value:after="NotifyChanged"/>
+                    <label class="form-check-label" for="@($"rule-{Rule.Id}-invert")">Invert match</label>
+                </div>
+            </div>
+        </details>
         <section class="router-rule-drawer__section" aria-labelledby="@($"rule-{Rule.Id}-route-title")">
             <h3 class="h6" id="@($"rule-{Rule.Id}-route-title")">Route</h3>
             <RouterRouteEditor Route="Rule.Route" Exits="Exits" Groups="Groups" Nodes="Nodes" Changed="Changed" Label="Rule route" />
         </section>
+        <p class="small mb-2">@Formula(targets)</p>
+        <details>
+            <summary>Compiled sing-box JSON</summary>
+            <pre><code>@CompiledJson(targets)</code></pre>
+        </details>
     </div>
 </RouterDrawer>
 
 @code {
     [Parameter][EditorRequired] public RouterRule Rule { get; set; } = new();
     [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
-    [Parameter, EditorRequired] public IReadOnlyList<RouterRuleSet> RuleSets { get; set; } = [];
+    [Parameter] public IReadOnlyList<RouterRuleSetResolvedTag> RuleSetEntries { get; set; } = [];
+    [Parameter] public bool HasRuleSetIndex { get; set; }
     [Parameter, EditorRequired] public IReadOnlyList<RouterExit> Exits { get; set; } = [];
     [Parameter, EditorRequired] public IReadOnlyList<RouterGroup> Groups { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public EventCallback DeleteRequested { get; set; }
     [Parameter] public EventCallback Closed { get; set; }
 
-    private Guid _loadedRuleId;
-    private string _draft = string.Empty;
-    private readonly List<RouterRuleToken> _invalidTokens = [];
-    private int _suggestionIndex;
-    private ElementReference _input;
-
-    private IReadOnlyList<RouterRuleToken> Tokens => RouterRuleTokens.Parse(string.Join(',',
-            Rule.Domains.Select(value => $"domain:{value}")
-                .Concat(Rule.DomainSuffixes.Select(value => $"suffix:{value}"))
-                .Concat(Rule.DomainKeywords.Select(value => $"keyword:{value}"))
-                .Concat(Rule.DomainRegexes.Select(value => $"regexp:{value}"))
-                .Concat(Rule.Protocols.Select(value => $"proto:{value}"))
-                .Concat(Rule.InboundTags.Select(value => $"inbound:{value}"))
-                .Concat(Rule.AuthUsers.Select(value => $"auth:{value}"))
-                .Concat(Rule.DestinationCidrs.Select(value => $"cidr:{value}"))
-                .Concat(Rule.DestinationPorts.Select(range => $"port:{(range.From == range.To ? range.From.ToString() : $"{range.From}-{range.To}")}"))
-                .Concat(SelectedSets().Select(set => $"ruleset:{set.Name}"))))
-        .Concat(_invalidTokens).ToArray();
-
-    private IReadOnlyList<RouterRuleTokenSuggestion> Suggestions => RouterRuleTokens.Suggest(_draft, RuleSets).Take(8).ToArray();
-    private string Preview => $"{Tokens.Count} tags · {Tokens.Count(token => token.Kind is "domain" or "full")} domains · {Tokens.Count(token => token.Kind == "suffix")} suffixes · {Tokens.Count(token => token.Kind == "keyword")} keywords · {Tokens.Count(token => token.Kind == "regexp")} regex · {Tokens.Count(token => token.Kind == "cidr")} CIDRs · {Tokens.Count(token => token.Kind == "port")} ports · {Tokens.Count(token => token.Kind == "ruleset")} rule sets";
-
-    protected override void OnParametersSet()
+    private static readonly JsonSerializerOptions PreviewOptions = new()
     {
-        if (_loadedRuleId == Rule.Id) return;
-        _loadedRuleId = Rule.Id;
-        _draft = string.Empty;
-        _invalidTokens.Clear();
+            WriteIndented = true, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    private ElementReference _targetsElement;
+    private ElementReference _suggestionList;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<RouterRuleDrawer>? _reference;
+    private bool _openFilters;
+    private bool _portError;
+    [CascadingParameter] private EditContext FormContext { get; set; } = default!;
+    private ValidationMessageStore _portMessages = default!;
+    private FieldIdentifier PortField => new(Rule, nameof(Rule.DestinationPorts));
+
+    private void SetPortError(bool invalid)
+    {
+        if (_portError == invalid) return;
+        _portError = invalid;
+        _portMessages.Clear(PortField);
+        if (invalid) _portMessages.Add(PortField, "Enter ports or ascending ranges from 1 to 65535.");
+        FormContext.NotifyValidationStateChanged();
     }
 
-    private IEnumerable<RouterRuleSet> SelectedSets()
+    private string _ports = string.Empty;
+    private bool HasTrafficFilters => Rule.Networks.Count + Rule.Protocols.Count + Rule.DestinationPorts.Count > 0;
+
+    protected override void OnInitialized()
     {
-        return RuleSets.Where(set => RuleSetIds(set.Source).Contains(set.Id));
+        _portMessages = new ValidationMessageStore(FormContext);
+        _openFilters = HasTrafficFilters || Rule.Invert;
+        _ports = string.Join(", ", Rule.DestinationPorts.Select(range =>
+                range.From == range.To ? range.From.ToString() : $"{range.From}-{range.To}"));
     }
 
-    private List<Guid> RuleSetIds(RouterRuleSetSource source)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        return source switch { RouterRuleSetSource.GeoIpCatalog => Rule.GeoIpRuleSetIds, RouterRuleSetSource.GeoSiteCatalog => Rule.GeoSiteRuleSetIds, _ => Rule.CustomRuleSetIds };
+        if (!firstRender) return;
+        _module = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterRuleDrawer.razor.js");
+        _reference = DotNetObjectReference.Create(this);
+        await _module.InvokeVoidAsync("attach", _targetsElement, _suggestionList, _reference);
     }
 
-    private async Task DraftChanged(ChangeEventArgs args)
+    [JSInvokable]
+    public string[][] GetSuggestions(string line)
     {
-        _draft = args.Value?.ToString() ?? string.Empty;
-        if (_draft.Contains(',') || _draft.Contains('\n') || _draft.Contains('\r')) await AddText(_draft);
+        return RouterTargetSuggestions.Find(line, RuleSetEntries)
+            .Select(item => new[] { item.Text, item.Description }).ToArray();
     }
 
-    private async Task HandleKeyDown(KeyboardEventArgs args)
+    public async ValueTask DisposeAsync()
     {
-        if (args.Key is "ArrowDown" or "Tab" && Suggestions.Count > 0)
+        SetPortError(false);
+        try
         {
-            _suggestionIndex = (_suggestionIndex + 1) % Suggestions.Count;
-            return;
+            if (_module is null) return;
+            await _module.InvokeVoidAsync("dispose", _targetsElement);
+            await _module.DisposeAsync();
         }
-
-        if (args.Key == "ArrowUp" && Suggestions.Count > 0)
+        catch (JSDisconnectedException)
         {
-            _suggestionIndex = (_suggestionIndex + Suggestions.Count - 1) % Suggestions.Count;
-            return;
         }
-
-        if (args.Key == "Enter" && Suggestions.Count > 0)
+        finally
         {
-            await AddText(Suggestions[Math.Clamp(_suggestionIndex, 0, Suggestions.Count - 1)].Text);
-            return;
-        }
-
-        if (args.Key == "Enter" || args.Key == ",") await AddText(_draft);
-        else if (args.Key == "Backspace" && string.IsNullOrEmpty(_draft) && Tokens.Count > 0)
-        {
-            RemoveToken(Tokens[^1]);
-            await Changed.InvokeAsync();
+            _reference?.Dispose();
         }
     }
 
-    private async Task AddText(string text)
+    private Task CloseAsync()
     {
-        _draft = string.Empty;
-        _invalidTokens.Clear();
-        foreach (var token in RouterRuleTokens.Parse(text))
+        return _portError ? Task.CompletedTask : Closed.InvokeAsync();
+    }
+
+    private async Task UpdatePortsAsync()
+    {
+        var ranges = new List<RouterDestinationPortRange>();
+        foreach (var value in _ports.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!token.IsValid)
+            var parts = value.Split('-', StringSplitOptions.TrimEntries);
+            if (parts.Length > 2 || !ushort.TryParse(parts[0], out var from) || from == 0)
             {
-                _invalidTokens.Add(token);
-                continue;
+                SetPortError(true);
+                return;
             }
 
-            if (token.Kind == "domain") AddUnique(Rule.Domains, token.Value);
-            else if (token.Kind == "suffix") AddUnique(Rule.DomainSuffixes, token.Value);
-            else if (token.Kind == "keyword") AddUnique(Rule.DomainKeywords, token.Value);
-            else if (token.Kind == "regexp") AddUnique(Rule.DomainRegexes, token.Value);
-            else if (token.Kind == "proto") AddUnique(Rule.Protocols, token.Value);
-            else if (token.Kind == "inbound") AddUnique(Rule.InboundTags, token.Value);
-            else if (token.Kind == "auth") AddUnique(Rule.AuthUsers, token.Value);
-            else if (token.Kind == "cidr") AddUnique(Rule.DestinationCidrs, token.Value);
-            else if (token.Kind == "port" && token.IsValid)
+            var to = from;
+            if (parts.Length == 2 && (!ushort.TryParse(parts[1], out to) || to < from))
             {
-                var parts = token.Value.Split('-');
-                var from = ushort.Parse(parts[0]);
-                var to = parts.Length == 1 ? from : ushort.Parse(parts[1]);
-                if (!Rule.DestinationPorts.Any(port => port.From == from && port.To == to)) Rule.DestinationPorts.Add(new RouterDestinationPortRange { From = from, To = to });
+                SetPortError(true);
+                return;
             }
-            else if (token.Kind == "ruleset")
-            {
-                var set = RuleSets.FirstOrDefault(item => item.Name.Equals(token.Value, StringComparison.OrdinalIgnoreCase));
-                if (set is null) _invalidTokens.Add(token with { IsValid = false, Error = "No configured rule set has this tag" });
-                else if (!RuleSetIds(set.Source).Contains(set.Id)) RuleSetIds(set.Source).Add(set.Id);
-            }
+
+            ranges.Add(new RouterDestinationPortRange { From = from, To = to });
         }
 
-        _suggestionIndex = 0;
-        await Changed.InvokeAsync();
+        SetPortError(false);
+        Rule.DestinationPorts = ranges;
+        await NotifyChanged();
     }
 
-    private void RemoveToken(RouterRuleToken token)
+    private string Formula(RouterRuleTargetParseResult targets)
     {
-        if (!token.IsValid)
-        {
-            _invalidTokens.Remove(token);
-            return;
-        }
-
-        if (token.Kind == "domain") Rule.Domains.Remove(token.Value);
-        else if (token.Kind == "suffix") Rule.DomainSuffixes.Remove(token.Value);
-        else if (token.Kind == "keyword") Rule.DomainKeywords.Remove(token.Value);
-        else if (token.Kind == "regexp") Rule.DomainRegexes.Remove(token.Value);
-        else if (token.Kind == "proto") Rule.Protocols.Remove(token.Value);
-        else if (token.Kind == "inbound") Rule.InboundTags.Remove(token.Value);
-        else if (token.Kind == "auth") Rule.AuthUsers.Remove(token.Value);
-        else if (token.Kind == "cidr") Rule.DestinationCidrs.Remove(token.Value);
-        else if (token.Kind == "port")
-        {
-            var p = token.Value.Split('-');
-            var from = ushort.Parse(p[0]);
-            var to = p.Length == 1 ? from : ushort.Parse(p[1]);
-            Rule.DestinationPorts.RemoveAll(item => item.From == from && item.To == to);
-        }
-        else if (token.Kind == "ruleset")
-        {
-            var set = RuleSets.FirstOrDefault(item => item.Name.Equals(token.Value, StringComparison.OrdinalIgnoreCase));
-            if (set is not null) RuleSetIds(set.Source).Remove(set.Id);
-        }
+        var terms = new List<string>();
+        var literalCount = targets.Domains.Count + targets.DomainSuffixes.Count + targets.DomainKeywords.Count +
+                           targets.DomainRegexes.Count + targets.DestinationCidrs.Count;
+        if (literalCount > 0 && targets.RuleSetTags.Count > 0) terms.Add($"({targets.RuleSetTags.Count} rule sets OR {literalCount} targets)");
+        else if (literalCount > 0) terms.Add($"{literalCount} targets");
+        else if (targets.RuleSetTags.Count > 0) terms.Add($"{targets.RuleSetTags.Count} rule sets");
+        if (Rule.Networks.Count > 0) terms.Add(string.Join("/", Rule.Networks.Select(network => network.ToString().ToUpperInvariant())));
+        if (Rule.DestinationPorts.Count > 0) terms.Add($"ports {_ports}");
+        if (Rule.Protocols.Count > 0) terms.Add(string.Join("/", Rule.Protocols));
+        var match = terms.Count == 0 ? "no conditions" : string.Join(" AND ", terms);
+        if (Rule.Invert) match = $"NOT ({match})";
+        return $"{match} → {RouteLabel()}";
     }
 
-    private static void AddUnique(List<string> values, string value)
+    private string RouteLabel()
     {
-        if (!values.Contains(value, StringComparer.OrdinalIgnoreCase)) values.Add(value);
+        return Rule.Route.Kind switch
+        {
+            RouterRouteKind.Exit => Exits.FirstOrDefault(exit => exit.Id == Rule.Route.TargetId)?.Name ?? "Exit",
+            RouterRouteKind.Group => Groups.FirstOrDefault(group => group.Id == Rule.Route.TargetId)?.Name ?? "Group",
+            _ => Rule.Route.Kind.ToString()
+        };
+    }
+
+    private string CompiledJson(RouterRuleTargetParseResult targets)
+    {
+        var tags = targets.RuleSetTags.Select(tag => RouterRuleSetTagResolver.TryResolve(RuleSetEntries, tag,
+                out var canonical, out _, out _)
+                ? canonical
+                : tag).Select(RouterRuleSetRuntimeTag.FromCanonical).ToList();
+        var outbound = Rule.Route.Kind switch
+        {
+                RouterRouteKind.Local => "router-local",
+                RouterRouteKind.Block => "router-block",
+                _ => $"router-rule-{Rule.Id:N}"
+        };
+        return JsonSerializer.Serialize(RouterRuleMatchCompiler.Compile(Rule, targets, tags, outbound), PreviewOptions);
     }
 
     private async Task ScopeChangedAsync()
@@ -292,9 +313,5 @@
         return Changed.InvokeAsync();
     }
 
-    private Task FocusInput()
-    {
-        return _input.FocusAsync().AsTask();
-    }
 
 }

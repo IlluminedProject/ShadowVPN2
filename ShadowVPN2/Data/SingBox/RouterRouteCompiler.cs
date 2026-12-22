@@ -1,4 +1,3 @@
-using System.Text.Json;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.SingBox.Models;
 using ShadowVPN2.Entities;
@@ -21,7 +20,20 @@ public sealed class RouterRouteCompiler {
         IReadOnlyList<EntityClusterNode> nodes, IReadOnlyDictionary<Guid, EntityWarpAccount> warpAccounts,
         IReadOnlyDictionary<Guid, EntityExternalProxy> externalProxies, NodeWarpState? localWarpState,
         string? relayUsername, string? relayPassword,
-        int probePort, string processSecret, Func<string, string?> interfaceForAddress, string ruleSetDirectory) {
+        int probePort, string processSecret, Func<string, string?> interfaceForAddress,
+        IReadOnlyList<RouterRuntimeRuleSet> ruleSets) {
+        return Compile(router, localNodeId, nodes, warpAccounts, externalProxies, localWarpState, relayUsername,
+            relayPassword, probePort, processSecret, interfaceForAddress, ruleSets,
+            ParseApplicableRules(router, localNodeId));
+    }
+
+    internal RouterCompilation Compile(RouterConfiguration router, Guid localNodeId,
+        IReadOnlyList<EntityClusterNode> nodes, IReadOnlyDictionary<Guid, EntityWarpAccount> warpAccounts,
+        IReadOnlyDictionary<Guid, EntityExternalProxy> externalProxies, NodeWarpState? localWarpState,
+        string? relayUsername, string? relayPassword,
+        int probePort, string processSecret, Func<string, string?> interfaceForAddress,
+        IReadOnlyList<RouterRuntimeRuleSet> ruleSets,
+        IReadOnlyList<(RouterRule Rule, RouterRuleTargetParseResult Targets)> applicableRules) {
         var outbounds = new List<OutboundConfig>();
         var endpoints = new List<EndpointConfig>();
         var rules = new List<SingBoxRouteRule>();
@@ -54,16 +66,25 @@ public sealed class RouterRouteCompiler {
                 AddExit(exit);
         }
 
-        var applicableRules = router.Rules.Where(rule => rule.Enabled && IsRuleApplicable(rule, localNodeId)).ToList();
+        var availableTags = ruleSets.ToDictionary(set => set.Tag, StringComparer.OrdinalIgnoreCase);
+        var usedTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var effectiveDefault = router.NodeDefaultRoutes.FirstOrDefault(item => item.NodeId == localNodeId)?.Route
                                ?? router.DefaultRoute;
         var compiledUserRules = new List<SingBoxRouteRule>(applicableRules.Count);
-        foreach (var rule in applicableRules) {
+        foreach (var (rule, targets) in applicableRules) {
+            List<string>? setTags = null;
+            foreach (var reference in targets.RuleSetReferences) {
+                if (!availableTags.TryGetValue(reference.Tag, out var ruleSet)) {
+                    throw new InvalidOperationException(
+                        $"Router rule '{rule.Name}', line {reference.LineNumber}: rule set '{reference.Tag}' has no materialized artifact");
+                }
+
+                (setTags ??= []).Add(RouterRuleSetRuntimeTag.FromCanonical(ruleSet.Tag));
+                usedTags.Add(ruleSet.Tag);
+            }
+
             var selectorTag = BuildRouteTarget(rule.Route, $"router-rule-{rule.Id:N}", rule.Id);
-            var compiledRule = BuildRule(rule, selectorTag);
-            var setTags = RuleSetTags(rule).ToList();
-            compiledRule.RuleSet = setTags.Count == 0 ? null : setTags;
-            compiledUserRules.Add(compiledRule);
+            compiledUserRules.Add(RouterRuleMatchCompiler.Compile(rule, targets, setTags, selectorTag));
         }
 
         var defaultTag = effectiveDefault.Kind switch {
@@ -72,10 +93,6 @@ public sealed class RouterRouteCompiler {
             _ => BuildRouteTarget(effectiveDefault, "router-default", null)
         };
 
-
-        var usedRuleSetIds = applicableRules
-            .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
-            .ToHashSet();
         foreach (var (username, outbound) in ownerRelayRoutes.OrderBy(item => item.Key, StringComparer.Ordinal)) {
             relayInbound.Users.Add(new SocksUserConfig { Username = username, Password = relayPassword });
             rules.Add(new SingBoxRouteRule {
@@ -104,17 +121,6 @@ public sealed class RouterRouteCompiler {
         rules.Add(new SingBoxRouteRule { Action = "sniff" });
         rules.AddRange(compiledUserRules);
 
-        var ruleSets = new List<RouterRuntimeRuleSet>();
-        foreach (var ruleSet in router.RuleSets.Where(ruleSet => usedRuleSetIds.Contains(ruleSet.Id))) {
-            var path = Path.Combine(ruleSetDirectory, ruleSet.Id.ToString("N") +
-                                                      (ruleSet.Format == RouterRuleSetFormat.Binary
-                                                          ? ".srs"
-                                                          : ".json"));
-            if (!IsValidRuleSet(path, ruleSet.Format))
-                throw new FileNotFoundException($"Router rule-set cache is missing or invalid: {ruleSet.Name}", path);
-            ruleSets.Add(new RouterRuntimeRuleSet($"router-ruleset-{ruleSet.Id:N}", ruleSet.Format, path));
-        }
-
         outbounds.Sort((left, right) => {
             var leftOrder = left.Tag switch { "router-local" => 0, "router-block" => 1, _ => 2 };
             var rightOrder = right.Tag switch { "router-local" => 0, "router-block" => 1, _ => 2 };
@@ -124,7 +130,9 @@ public sealed class RouterRouteCompiler {
 
         return new RouterCompilation(outbounds, endpoints, rules,
             [relayInbound, probeInbound], runtimeSelectors, selectors,
-            exitTags, ruleSets, defaultTag);
+            exitTags, ruleSets.Where(set => usedTags.Contains(set.Tag))
+                .Select(set => set with { Tag = RouterRuleSetRuntimeTag.FromCanonical(set.Tag) }).ToArray(),
+            defaultTag);
 
         string AddDirect(string tag, LocalDirectExitTarget target) {
             if (outbounds.All(item => item.Tag != tag)) {
@@ -392,53 +400,23 @@ public sealed class RouterRouteCompiler {
         }
     }
 
-    private static bool IsValidRuleSet(string path, RouterRuleSetFormat format) {
-        if (!File.Exists(path)) return false;
-        try {
-            if (format == RouterRuleSetFormat.Binary) {
-                Span<byte> signature = stackalloc byte[3];
-                using var stream = File.OpenRead(path);
-                return stream.Length > 3 && stream.Read(signature) == 3 && signature.SequenceEqual("SRS"u8);
+    internal static IReadOnlyList<(RouterRule Rule, RouterRuleTargetParseResult Targets)> ParseApplicableRules(
+        RouterConfiguration router, Guid localNodeId) {
+        if (!router.Enabled) return [];
+        var result = new List<(RouterRule, RouterRuleTargetParseResult)>();
+        foreach (var rule in router.Rules) {
+            if (!rule.Enabled || !IsRuleApplicable(rule, localNodeId)) continue;
+            var targets = RouterRuleTargetParser.Parse(rule.TargetsText);
+            if (targets.Errors.Count != 0) {
+                var error = targets.Errors[0];
+                throw new InvalidOperationException(
+                    $"Router rule '{rule.Name}', line {error.LineNumber}: {error.Message}");
             }
 
-            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
-            return document.RootElement.ValueKind == JsonValueKind.Object &&
-                   document.RootElement.TryGetProperty("version", out var version) && version.TryGetInt32(out var v) &&
-                   v > 0 &&
-                   document.RootElement.TryGetProperty("rules", out var rules) &&
-                   rules.ValueKind == JsonValueKind.Array &&
-                   rules.EnumerateArray().All(rule => rule.ValueKind == JsonValueKind.Object);
+            result.Add((rule, targets));
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) {
-            return false;
-        }
-    }
 
-    private static SingBoxRouteRule BuildRule(RouterRule rule, string outbound) {
-        return new SingBoxRouteRule {
-            Domain = rule.Domains.Count == 0 ? null : rule.Domains,
-            DomainSuffix = rule.DomainSuffixes.Count == 0 ? null : rule.DomainSuffixes,
-            DomainKeyword = rule.DomainKeywords.Count == 0 ? null : rule.DomainKeywords,
-            DomainRegex = rule.DomainRegexes.Count == 0 ? null : rule.DomainRegexes,
-            Protocol = rule.Protocols.Count == 0 ? null : rule.Protocols,
-            Inbound = rule.InboundTags.Count == 0 ? null : rule.InboundTags,
-            AuthUser = rule.AuthUsers.Count == 0 ? null : rule.AuthUsers,
-            IpCidr = rule.DestinationCidrs.Count == 0 ? null : rule.DestinationCidrs,
-            PortRange = rule.DestinationPorts.Count == 0
-                ? null
-                : rule.DestinationPorts.Select(range => range.From == range.To
-                    ? range.From.ToString()
-                    : $"{range.From}:{range.To}").ToList(),
-            Network = rule.Networks.Count == 0
-                ? null
-                : rule.Networks.Select(network => network.ToString().ToLowerInvariant()).ToList(),
-            Action = "route", Outbound = outbound
-        };
-    }
-
-    private static IEnumerable<string> RuleSetTags(RouterRule rule) {
-        return rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds).Distinct()
-            .Select(id => $"router-ruleset-{id:N}");
+        return result;
     }
 
     internal static bool IsRuleApplicable(RouterRule rule, Guid localNodeId) {

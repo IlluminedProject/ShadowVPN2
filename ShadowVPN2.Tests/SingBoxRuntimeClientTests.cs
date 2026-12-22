@@ -95,33 +95,36 @@ public class SingBoxRuntimeClientTests : IDisposable {
     public async Task RuntimeRoutingMethods_SendExpectedPayloadsAndEscapedTags() {
         using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
             NullLogger<SingBoxRuntimeClient>.Instance);
-        await client.PutRuleSetAsync("set /one", RouterRuleSetFormat.Binary,
+        var runtimeTag = RouterRuleSetRuntimeTag.FromCanonical("geosite:apple@CN");
+        await client.PutRuleSetAsync(runtimeTag, RouterRuleSetFormat.Binary,
             new byte[] { 1, 2, 3 });
         await client.PutRuleSetAsync("source", RouterRuleSetFormat.Source,
             "{}"u8.ToArray());
-        await client.DeleteRuleSetAsync("set /one");
+        await client.DeleteRuleSetAsync(runtimeTag);
         await client.PutSelectorsAsync([
             new SelectorOutboundConfig {
                 Tag = "router-default", Outbounds = ["exit"], Default = "exit"
             }
         ]);
         await client.DeleteSelectorAsync("router-default");
-        await client.PutRouteAsync([new SingBoxRouteRule { Action = "sniff" }], "router-block");
+        await client.PutRouteAsync(
+            [new SingBoxRouteRule { Action = "route", RuleSet = [runtimeTag], Outbound = "router-local" }],
+            "router-block");
 
         Assert.Contains(requests, request => request.Method == "PUT" &&
-                                             request.Path == "/runtime/rule-sets/set%20%2Fone" &&
+                                             request.Path == $"/runtime/rule-sets/{runtimeTag}" &&
                                              request.ContentType.StartsWith("application/octet-stream",
                                                  StringComparison.Ordinal));
         Assert.Contains(requests, request => request.Method == "PUT" && request.Path == "/runtime/rule-sets/source" &&
                                              request.ContentType.StartsWith("application/json",
                                                  StringComparison.Ordinal));
         Assert.Contains(requests,
-            request => request.Method == "DELETE" && request.Path == "/runtime/rule-sets/set%20%2Fone");
+            request => request.Method == "DELETE" && request.Path == $"/runtime/rule-sets/{runtimeTag}");
         var selectors = Assert.Single(requests, request => request.Path == "/runtime/outbounds/selectors").Body;
         Assert.Contains("\"selectors\"", selectors);
         Assert.DoesNotContain("\"type\"", selectors);
         var route = Assert.Single(requests, request => request.Path == "/runtime/route").Body;
-        Assert.Contains("\"action\":\"sniff\"", route);
+        Assert.Contains($"\"rule_set\":[\"{runtimeTag}\"]", route);
         Assert.Contains("\"final\":\"router-block\"", route);
     }
 

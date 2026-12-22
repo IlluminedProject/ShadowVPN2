@@ -58,51 +58,77 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                     _ => false
                 }).WithMessage(
                     "Rule node scope requires an empty node list for All or unique non-empty node IDs for Include/Exclude");
-                rule.RuleFor(x => x.Domains).NotNull();
-                rule.RuleFor(x => x.DomainSuffixes).NotNull();
-                rule.RuleFor(x => x.DomainKeywords).NotNull();
-                rule.RuleFor(x => x.DomainRegexes).NotNull();
-                rule.RuleFor(x => x.Protocols).NotNull();
-                rule.RuleFor(x => x.InboundTags).NotNull();
-                rule.RuleFor(x => x.AuthUsers).NotNull();
-                rule.RuleFor(x => x.DestinationCidrs).NotNull()
-                    .Must(values => values is not null && values.All(IsValidCidr))
-                    .WithMessage("Destination CIDRs must be valid IP network prefixes");
+                rule.RuleFor(x => x.Protocols).NotNull()
+                    .Must(protocols => protocols is not null && protocols.All(protocol =>
+                        protocol is not null && RouterTrafficProtocols.Labels.ContainsKey(protocol)))
+                    .WithMessage($"Protocols must be one of: {string.Join(", ", RouterTrafficProtocols.Labels.Keys)}");
                 rule.RuleFor(x => x.DestinationPorts).NotNull()
                     .Must(values =>
                         values is not null && values.All(value =>
                             value is not null && value.From >= 1 && value.From <= value.To))
                     .WithMessage("Destination port ranges must satisfy 1 <= From <= To");
-                rule.RuleFor(x => x.Networks).NotNull();
-                rule.RuleFor(x => x.GeoIpRuleSetIds).NotNull();
-                rule.RuleFor(x => x.GeoSiteRuleSetIds).NotNull();
-                rule.RuleFor(x => x.CustomRuleSetIds).NotNull();
+                rule.RuleFor(x => x.Networks).NotNull()
+                    .Must(networks => networks is not null && networks.All(network => Enum.IsDefined(network)))
+                    .WithMessage("Networks must be TCP or UDP");
                 rule.RuleFor(x => x.Route).NotNull().WithMessage("Rule route is required")
                     .SetValidator(new RouterRouteValidator());
-                rule.RuleFor(x => x).Must(HasConditions).When(x => x.Enabled)
-                    .WithMessage("Enabled rules must have at least one condition");
+                rule.RuleFor(x => x.TargetsText).NotNull().Custom((text, context) => {
+                    var item = context.InstanceToValidate;
+                    var targets = RouterRuleTargetParser.Parse(text);
+                    foreach (var error in targets.Errors)
+                        context.AddFailure($"Line {error.LineNumber}: {error.Message}");
+                    if (item.Enabled && targets.Errors.Count == 0 && !targets.HasTargets &&
+                        item.Protocols is not { Count: > 0 } && item.Networks is not { Count: > 0 } &&
+                        item.DestinationPorts is not { Count: > 0 })
+                        context.AddFailure("Enabled rules must have at least one condition");
+                });
             });
             RuleFor(x => x.Router.Rules).Must(UniqueRules).WithMessage("Rule IDs must be unique and non-empty");
-            RuleFor(x => x.Router.RuleSets).NotNull().WithMessage("Rule sets collection is required");
-            RuleForEach(x => x.Router.RuleSets).NotNull().WithMessage("Rule set entries cannot be null")
-                .ChildRules(set => {
-                    set.RuleFor(x => x.Id).NotEmpty();
-                    set.RuleFor(x => x.Name).NotEmpty();
-                    set.RuleFor(x => x.CatalogName).NotEmpty().When(x =>
-                        x.Source is RouterRuleSetSource.GeoIpCatalog or RouterRuleSetSource.GeoSiteCatalog);
-                    set.RuleFor(x => x.Format).Equal(RouterRuleSetFormat.Binary).When(x =>
-                            x.Source is RouterRuleSetSource.GeoIpCatalog or RouterRuleSetSource.GeoSiteCatalog)
-                        .WithMessage("Catalog rule sets use binary .srs format");
-                    set.RuleFor(x => x.Url).Must(url => url is null || IsHttpsRuleSetUrl(url))
-                        .When(x => x.Source == RouterRuleSetSource.CustomUrl)
-                        .WithMessage("Custom rule set URLs must use HTTPS and end in .srs or .json");
-                    set.RuleFor(x => x.Url).NotEmpty().When(x => x.Source == RouterRuleSetSource.CustomUrl);
-                    set.RuleFor(x => x).Must(set => set.Source != RouterRuleSetSource.CustomUrl ||
-                                                    CustomUrlMatchesFormat(set.Url, set.Format))
-                        .WithMessage("Custom rule set URL extension must match its selected format");
+            RuleFor(x => x.Router.RuleSetSources).NotNull().WithMessage("Rule-set sources collection is required");
+            RuleFor(x => x.Router.RuleSetSources).Must(sources => sources is not null &&
+                                                                  sources.All(source =>
+                                                                      source is not null && source.Id != Guid.Empty) &&
+                                                                  sources.DistinctBy(source => source.Id).Count() ==
+                                                                  sources.Count)
+                .WithMessage("Rule-set source IDs must be unique and non-empty");
+            RuleForEach(x => x.Router.RuleSetSources).NotNull().WithMessage("Rule-set source entries cannot be null")
+                .ChildRules(source => {
+                    source.RuleFor(x => x.Name).NotEmpty();
+                    source.RuleFor(x => x.Kind).IsInEnum();
+                    source.RuleFor(x => x.Format).IsInEnum();
+                    source.RuleFor(x => x.Url).Must(IsHttpsRuleSetUrl).When(x => x.Kind == RouterRuleSetSourceKind.Url)
+                        .WithMessage("Rule-set source URLs must be absolute HTTPS URLs without credentials");
+                    source.RuleFor(x => x.InlineContent).Custom((content, context) => {
+                        var targets = RouterPlainTextRuleSetParser.Parse(content);
+                        foreach (var error in targets.Errors)
+                            context.AddFailure($"Line {error.LineNumber}: {error.Message}");
+                        if (!targets.HasTargets && targets.Errors.Count == 0)
+                            context.AddFailure("Inline rule-set sources must contain at least one target");
+                    }).When(x => x.Kind == RouterRuleSetSourceKind.Inline);
+                    source.RuleFor(x => x.TagName).NotEmpty().When(x => !RouterRuleSetSourceFormats.IsCollection(x));
+                    source.RuleFor(x => x.TagName).Must(tag => string.IsNullOrEmpty(tag) ||
+                                                               RouterRuleTargetParser.IsValidTag(tag.AsSpan()))
+                        .WithMessage("Invalid rule-set tag name")
+                        .When(x => !RouterRuleSetSourceFormats.IsCollection(x));
+                    source.RuleFor(x => x.TagPrefix).Must(prefix => string.IsNullOrEmpty(prefix) ||
+                                                                    RouterRuleTargetParser.IsTagComponent(
+                                                                        prefix.AsSpan()))
+                        .WithMessage("Invalid rule-set tag prefix")
+                        .When(RouterRuleSetSourceFormats.IsCollection);
                 });
-            RuleFor(x => x.Router.RuleSets).Must(UniqueRuleSets)
-                .WithMessage("Rule set IDs must be unique and non-empty");
+            RuleFor(x => x.Router).Custom((settings, context) => {
+                if (settings.Rules is null || settings.RuleSetSources is null ||
+                    settings.RuleSetSources.Any(source => source is { Enabled: true })) return;
+                if (!settings.Enabled) return;
+                // With enabled sources, tag membership and attributes are resolved against the server index.
+                for (var index = 0; index < settings.Rules.Count; index++) {
+                    if (settings.Rules[index] is not { Enabled: true } rule) continue;
+                    foreach (var reference in RouterRuleTargetParser.Parse(rule.TargetsText).RuleSetReferences) {
+                        context.AddFailure($"Router.Rules[{index}].TargetsText",
+                            $"Line {reference.LineNumber}: Rule set '{reference.Tag}' not found in enabled sources");
+                    }
+                }
+            });
             RuleFor(x => x.Router.NodeDefaultRoutes).NotNull()
                 .WithMessage("Node default routes collection is required");
             RuleForEach(x => x.Router.NodeDefaultRoutes).NotNull()
@@ -130,16 +156,6 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                         request.Router.Exits is not null &&
                         request.Router.Exits.Any(exit => exit is not null && exit.Id == id))))
                 .WithMessage("Every group exit ID must refer to a configured exit");
-            RuleFor(x => x.Router.Rules).Must((request, rules) => rules is not null && rules.All(rule =>
-                    rule is not null && rule.GeoIpRuleSetIds is not null && rule.GeoSiteRuleSetIds is not null &&
-                    rule.CustomRuleSetIds is not null &&
-                    rule.GeoIpRuleSetIds.All(id =>
-                        HasSet(request.Router.RuleSets, id, RouterRuleSetSource.GeoIpCatalog)) &&
-                    rule.GeoSiteRuleSetIds.All(id =>
-                        HasSet(request.Router.RuleSets, id, RouterRuleSetSource.GeoSiteCatalog)) &&
-                    rule.CustomRuleSetIds.All(id =>
-                        HasSet(request.Router.RuleSets, id, RouterRuleSetSource.CustomUrl))))
-                .WithMessage("Rule set references must exist and match their required source category");
             RuleFor(x => x.Router.Rules)
                 .Must((request, rules) => rules is not null &&
                                           rules.All(rule =>
@@ -236,27 +252,6 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                                                            item is not null && item.Id == route.BackupGroupId)));
     }
 
-    private static bool HasSet(IReadOnlyCollection<RouterRuleSet?>? sets, Guid id, RouterRuleSetSource source) {
-        return sets is not null && sets.Any(item => item is not null && item.Id == id && item.Source == source);
-    }
-
-    private static bool HasConditions(RouterRule rule) {
-        return rule.Domains is not null && rule.DomainSuffixes is not null &&
-               rule.DomainKeywords is not null && rule.DomainRegexes is not null &&
-               rule.Protocols is not null && rule.InboundTags is not null && rule.AuthUsers is not null &&
-               rule.DestinationCidrs is not null &&
-               rule.DestinationPorts is not null &&
-               rule.Networks is not null &&
-               rule.GeoIpRuleSetIds is not null &&
-               rule.GeoSiteRuleSetIds is not null &&
-               rule.CustomRuleSetIds is not null && rule.Domains.Count +
-               rule.DomainSuffixes.Count + rule.DomainKeywords.Count + rule.DomainRegexes.Count +
-               rule.Protocols.Count + rule.InboundTags.Count + rule.AuthUsers.Count + rule.DestinationCidrs.Count +
-               rule.DestinationPorts.Count + rule.Networks.Count +
-               rule.GeoIpRuleSetIds.Count + rule.GeoSiteRuleSetIds.Count +
-               rule.CustomRuleSetIds.Count > 0;
-    }
-
     private static bool UniqueExits(IReadOnlyCollection<RouterExit?>? items) {
         return items is not null &&
                items.All(item => item is not null && item.Id != Guid.Empty) &&
@@ -275,44 +270,20 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                items.Select(item => item!.Id).Distinct().Count() == items.Count;
     }
 
-    private static bool UniqueRuleSets(IReadOnlyCollection<RouterRuleSet?>? items) {
-        return items is not null &&
-               items.All(item => item is not null && item.Id != Guid.Empty) &&
-               items.Select(item => item!.Id).Distinct().Count() == items.Count;
-    }
-
     private static bool IsHttpUrl(string? value) {
         return value is not null &&
                Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
                uri.Scheme is "http" or "https";
     }
 
-    private static bool IsHttpsRuleSetUrl(string value) {
+    private static bool IsHttpsRuleSetUrl(string? value) {
         return Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
-               (uri.AbsolutePath.EndsWith(".srs", StringComparison.OrdinalIgnoreCase) ||
-                uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
-    }
-
-    private static bool CustomUrlMatchesFormat(string? value, RouterRuleSetFormat format) {
-        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return false;
-        return format == RouterRuleSetFormat.Binary
-            ? uri.AbsolutePath.EndsWith(".srs", StringComparison.OrdinalIgnoreCase)
-            : uri.AbsolutePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+               uri.Host.Length > 0 && uri.UserInfo.Length == 0;
     }
 
     private static bool IsAddress(string? value, AddressFamily family) {
         return string.IsNullOrWhiteSpace(value) ||
                (IPAddress.TryParse(value, out var address) &&
                 address.AddressFamily == family);
-    }
-
-    private static bool IsValidCidr(string? value) {
-        if (string.IsNullOrWhiteSpace(value)) return false;
-        var parts = value.Split('/', StringSplitOptions.TrimEntries);
-        if (parts.Length != 2 || !IPAddress.TryParse(parts[0], out var address) ||
-            !int.TryParse(parts[1], out var prefix)) return false;
-        var max = address.AddressFamily == AddressFamily.InterNetwork ? 32 :
-            address.AddressFamily == AddressFamily.InterNetworkV6 ? 128 : -1;
-        return prefix >= 0 && prefix <= max;
     }
 }

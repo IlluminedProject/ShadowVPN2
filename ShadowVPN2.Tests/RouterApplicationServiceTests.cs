@@ -1,11 +1,20 @@
 using System.Net;
+using System.Reflection;
 using System.Security.Claims;
 using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Raven.Client.Documents;
+using Raven.Client.Documents.Session;
+using Raven.Client.Exceptions;
 using ShadowVPN2.Contracts.Application;
 using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data.Routing;
+using ShadowVPN2.Data.SingBox;
+using ShadowVPN2.Entities.Routing;
 using ShadowVPN2.Exceptions;
 using ShadowVPN2.Frontend;
 using ShadowVPN2.Infrastructure.Authentication;
@@ -112,11 +121,37 @@ public sealed class RouterApplicationServiceTests {
         Assert.Equal(expectedMessage, exception.Message);
     }
 
-    private static RouterApplicationService CreateService(RecordingAuthorizationService authorization) {
+    [Theory]
+    [InlineData(typeof(RavenException))]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(TimeoutException))]
+    public async Task Rule_set_index_read_failure_is_logged_and_translated_to_service_unavailable(Type failureType) {
+        var failure = (Exception)Activator.CreateInstance(failureType, "internal storage details")!;
+        var store = DispatchProxy.Create<IDocumentStore, IndexStoreProxy>();
+        ((IndexStoreProxy)store).Failure = failure;
+        var synchronizer = new RouterRuleSetSynchronizer(new RouterRuleSetStore(store), null!,
+            NullLogger<RouterRuleSetSynchronizer>.Instance);
+        var routerSettings = new RouterSettingsService(null!, null!, synchronizer);
+        var authorization = new RecordingAuthorizationService(true);
+        var logger = new IndexFailureLogger();
+        var service = CreateService(authorization, routerSettings, logger);
+
+        var exception = await Assert.ThrowsAsync<ApplicationServiceException>(() => service.GetRuleSetIndexAsync());
+
+        Assert.Equal(AppPermissions.Settings.View, authorization.Policy);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, exception.StatusCode);
+        Assert.Equal("Could not load the rule-set index", exception.Message);
+        Assert.Same(failure, exception.InnerException);
+        Assert.Same(failure, logger.Warning);
+    }
+
+    private static RouterApplicationService CreateService(RecordingAuthorizationService authorization,
+        RouterSettingsService? routerSettings = null, ILogger<RouterApplicationService>? logger = null) {
         var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "test")], "test"));
         var provider = new TestAuthenticationStateProvider(user);
         var context = new FrontendUserContext(provider, new HttpContextAccessor(), null!, authorization);
-        return new RouterApplicationService(null!, null!, null!, null!, null!, null!, context);
+        return new RouterApplicationService(routerSettings!, null!, null!, null!, null!, context,
+            logger ?? NullLogger<RouterApplicationService>.Instance);
     }
 
     private sealed class TestAuthenticationStateProvider(ClaimsPrincipal principal) : AuthenticationStateProvider {
@@ -125,7 +160,51 @@ public sealed class RouterApplicationServiceTests {
         }
     }
 
-    private sealed class RecordingAuthorizationService : IAuthorizationService {
+    private class IndexStoreProxy : DispatchProxy {
+        public Exception Failure { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) {
+            if (targetMethod?.Name == nameof(IDocumentStore.OpenAsyncSession)) {
+                var session = Create<IAsyncDocumentSession, IndexSessionProxy>();
+                ((IndexSessionProxy)session).Failure = Failure;
+                return session;
+            }
+
+            throw new NotSupportedException(targetMethod?.Name);
+        }
+    }
+
+    private class IndexSessionProxy : DispatchProxy {
+        public Exception Failure { get; set; } = null!;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) {
+            if (targetMethod?.Name == "LoadAsync" &&
+                targetMethod.GetGenericArguments()[0] == typeof(EntityRouterRuleSetIndex) &&
+                args?[0] as string == EntityRouterRuleSetIndex.DocumentId)
+                return Task.FromException<EntityRouterRuleSetIndex>(Failure);
+            if (targetMethod?.Name == nameof(IDisposable.Dispose)) return null;
+            throw new NotSupportedException(targetMethod?.Name);
+        }
+    }
+
+    private sealed class IndexFailureLogger : ILogger<RouterApplicationService> {
+        public Exception? Warning { get; private set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull {
+            return null;
+        }
+
+        public bool IsEnabled(LogLevel logLevel) {
+            return true;
+        }
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) {
+            if (logLevel == LogLevel.Warning) Warning = exception;
+        }
+    }
+
+    private sealed class RecordingAuthorizationService(bool allow = false) : IAuthorizationService {
         public string? Policy { get; private set; }
 
         public Task<AuthorizationResult> AuthorizeAsync(ClaimsPrincipal user, object? resource,
@@ -135,7 +214,9 @@ public sealed class RouterApplicationServiceTests {
 
         public Task<AuthorizationResult> AuthorizeAsync(ClaimsPrincipal user, object? resource, string policyName) {
             Policy = policyName;
-            return Task.FromResult(AuthorizationResult.Failed());
+            return Task.FromResult(allow && policyName == AppPermissions.Settings.View
+                ? AuthorizationResult.Success()
+                : AuthorizationResult.Failed());
         }
     }
 }

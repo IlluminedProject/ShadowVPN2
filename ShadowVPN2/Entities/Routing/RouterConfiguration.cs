@@ -1,3 +1,4 @@
+using Newtonsoft.Json;
 using ShadowVPN2.Contracts.Routing;
 
 namespace ShadowVPN2.Entities.Routing;
@@ -9,7 +10,10 @@ public sealed class RouterConfiguration {
     public List<RouterExit> Exits { get; set; } = [];
     public List<RouterGroup> Groups { get; set; } = [];
     public List<RouterRule> Rules { get; set; } = [];
-    public List<RouterRuleSet> RuleSets { get; set; } = [];
+
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<RouterRuleSetSource> RuleSetSources { get; set; } = RouterRuleSetSourceDefaults.Create();
+
     public List<RouterNodeDefaultRoute> NodeDefaultRoutes { get; set; } = [];
     public RouterRoute DefaultRoute { get; set; } = new();
 }

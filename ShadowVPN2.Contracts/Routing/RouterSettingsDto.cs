@@ -7,7 +7,7 @@ public class RouterSettingsDto {
     public List<RouterExit> Exits { get; set; } = [];
     public List<RouterGroup> Groups { get; set; } = [];
     public List<RouterRule> Rules { get; set; } = [];
-    public List<RouterRuleSet> RuleSets { get; set; } = [];
+    public List<RouterRuleSetSource> RuleSetSources { get; set; } = [];
     public List<RouterNodeDefaultRoute> NodeDefaultRoutes { get; set; } = [];
     public RouterRoute DefaultRoute { get; set; } = new();
 }

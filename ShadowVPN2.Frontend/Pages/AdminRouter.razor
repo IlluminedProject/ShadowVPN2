@@ -75,7 +75,8 @@
                     @switch (_tab)
                     {
                         case RouterTab.Rules:
-                            <RouterRulesTab Model="_request.Router" Nodes="_nodes" Changed="MarkDirty"/>
+                            <RouterRulesTab Model="_request.Router" Nodes="_nodes" RuleSetEntries="RuleSetEntries"
+                                            HasRuleSetIndex="@(_ruleSetIndex is not null)" Changed="MarkDirty"/>
                             break;
                         case RouterTab.Exits:
                             <RouterExitsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
@@ -85,7 +86,9 @@
                             <RouterGroupsTab Model="_request.Router" Nodes="_nodes" InvalidGroups="_invalidGroups" Changed="MarkDirty"/>
                             break;
                         case RouterTab.RuleSets:
-                            <RouterRuleSetsTab Model="_request.Router" RouterApi="RouterApi" InvalidRuleSets="_invalidRuleSets" Changed="MarkDirty"/>
+                            <RouterRuleSetsTab Model="_request.Router" RouterApi="RouterApi" Index="_ruleSetIndex"
+                                               ReloadIndex="LoadRuleSetIndexAsync" IndexError="@_indexError"
+                                               Changed="MarkDirty"/>
                             break;
                         case RouterTab.Status:
                             <RouterStatusTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"/>
@@ -116,6 +119,9 @@
     private RouterSettingsRequest _request = new() { Router = new RouterSettingsDto() };
     private EditContext? _editContext;
     private IReadOnlyList<NodeResponse> _nodes = [];
+    private RouterRuleSetIndexResponse? _ruleSetIndex;
+    private string? _indexError;
+    private IReadOnlyList<RouterRuleSetResolvedTag> RuleSetEntries => _ruleSetIndex is null ? [] : RouterRuleSetTagResolver.Resolve(_request.Router.RuleSetSources, _ruleSetIndex);
     private IReadOnlySet<Guid> _savedExitIds = new HashSet<Guid>();
     private bool _loading = true;
     private bool _loaded;
@@ -126,7 +132,6 @@
     private RouterTab _tab;
     private readonly HashSet<RouterTab> _invalidTabs = [];
     private readonly Dictionary<Guid, List<string>> _invalidGroups = [];
-    private readonly Dictionary<Guid, List<string>> _invalidRuleSets = [];
 
     protected override async Task OnInitializedAsync()
     {
@@ -144,6 +149,7 @@
             _editContext.OnFieldChanged += OnFieldChanged;
             _editorState.MarkClean(_request.Router);
             _loaded = true;
+            await LoadRuleSetIndexAsync();
         }
         catch (ApplicationServiceException ex)
         {
@@ -153,6 +159,20 @@
         finally
         {
             _loading = false;
+        }
+    }
+
+    private async Task LoadRuleSetIndexAsync()
+    {
+        _indexError = null;
+        try
+        {
+            _ruleSetIndex = await RouterApi.GetRuleSetIndexAsync();
+        }
+        catch (ApplicationServiceException ex)
+        {
+            Logger.LogWarning(ex, "Could not load router rule-set index");
+            _indexError = "Could not load the rule-set index.";
         }
     }
 
@@ -176,6 +196,7 @@
             _editorState.MarkClean(_request.Router);
             _savedExitIds = _request.Router.Exits.Select(exit => exit.Id).ToHashSet();
             _message = "Router settings saved.";
+            await LoadRuleSetIndexAsync();
         }
         catch (ApplicationServiceException ex)
         {
@@ -205,7 +226,6 @@
     {
         _invalidTabs.Clear();
         _invalidGroups.Clear();
-        _invalidRuleSets.Clear();
         foreach (var error in _validator.Validate(_request).Errors)
         {
             var path = error.PropertyName.Split('.', '[', ']');
@@ -219,20 +239,11 @@
                     _invalidGroups[groupId] = messages = [];
                 messages.Add(error.ErrorMessage);
             }
-            if (field == nameof(RouterSettingsDto.RuleSets) &&
-                int.TryParse(path.ElementAtOrDefault(2), out var setIndex) &&
-                setIndex >= 0 && setIndex < _request.Router.RuleSets.Count)
-            {
-                var setId = _request.Router.RuleSets[setIndex].Id;
-                if (!_invalidRuleSets.TryGetValue(setId, out var messages))
-                    _invalidRuleSets[setId] = messages = [];
-                messages.Add(error.ErrorMessage);
-            }
             _invalidTabs.Add(field switch
             {
                 nameof(RouterSettingsDto.Exits) => RouterTab.Exits,
                 nameof(RouterSettingsDto.Groups) => RouterTab.Groups,
-                nameof(RouterSettingsDto.RuleSets) => RouterTab.RuleSets,
+                nameof(RouterSettingsDto.RuleSetSources) or "Router" => RouterTab.RuleSets,
                 nameof(RouterSettingsDto.RelayPort) or nameof(RouterSettingsDto.DefaultProbeUrl) => RouterTab.Settings,
                 _ => RouterTab.Rules
             });
@@ -240,7 +251,6 @@
         if (_editContext!.GetValidationMessages(new FieldIdentifier(_request.Router, nameof(RouterSettingsDto.RelayPort))).Any())
             _invalidTabs.Add(RouterTab.Settings);
         if (_invalidGroups.Count > 0) _tab = RouterTab.Groups;
-        else if (_invalidRuleSets.Count > 0) _tab = RouterTab.RuleSets;
     }
 
     private void ResetChanges()
@@ -256,7 +266,6 @@
         _message = null;
         _invalidTabs.Clear();
         _invalidGroups.Clear();
-        _invalidRuleSets.Clear();
     }
 
     private int? Count(RouterTab tab) => tab switch
@@ -264,7 +273,7 @@
         RouterTab.Rules => _request.Router.Rules.Count,
         RouterTab.Exits => _request.Router.Exits.Count,
         RouterTab.Groups => _request.Router.Groups.Count,
-        RouterTab.RuleSets => _request.Router.RuleSets.Count,
+        RouterTab.RuleSets => _request.Router.RuleSetSources.Count,
         _ => null
     };
 

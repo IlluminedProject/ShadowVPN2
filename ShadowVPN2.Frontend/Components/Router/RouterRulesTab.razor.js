@@ -4,7 +4,9 @@ export function attach(list, reference) {
     dispose(list);
 
     let active = null;
-    const rows = () => [...list.querySelectorAll('[data-rule-id]')];
+    const rowSelector = '[data-reorder-id]';
+    const rows = () => [...list.querySelectorAll(rowSelector)];
+    const reorder = (row, index) => reference.invokeMethodAsync('ReorderAsync', row.dataset.reorderId, index);
     const clearTarget = () => {
         list.querySelectorAll('.router-rule-row--drop-target')
             .forEach(row => row.classList.remove('router-rule-row--drop-target'));
@@ -22,7 +24,7 @@ export function attach(list, reference) {
 
         if (!commit) return;
 
-        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-rule-id]');
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(rowSelector);
         if (!target || !list.contains(target) || target === row) return;
 
         const currentRows = rows();
@@ -33,7 +35,7 @@ export function attach(list, reference) {
         const before = event.clientY < target.getBoundingClientRect().top + target.offsetHeight / 2;
         const to = targetIndex + (before ? 0 : 1) - (from < targetIndex ? 1 : 0);
         if (to !== from)
-            await reference.invokeMethodAsync('ReorderAsync', row.dataset.ruleId, to);
+            await reorder(row, to);
     };
 
     const pointerDown = event => {
@@ -41,7 +43,7 @@ export function attach(list, reference) {
         const handle = event.target.closest('[data-reorder-handle]');
         if (!handle || !list.contains(handle)) return;
 
-        const row = handle.closest('[data-rule-id]');
+        const row = handle.closest(rowSelector);
         if (!row) return;
 
         event.preventDefault();
@@ -52,7 +54,7 @@ export function attach(list, reference) {
 
     const pointerMove = event => {
         if (!active || event.pointerId !== active.pointerId) return;
-        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-rule-id]');
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(rowSelector);
         clearTarget();
         if (target && list.contains(target) && target !== active.row)
             target.classList.add('router-rule-row--drop-target');
@@ -65,14 +67,14 @@ export function attach(list, reference) {
         const handle = event.target.closest('[data-reorder-handle]');
         if (!handle || !list.contains(handle) || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
 
-        const row = handle.closest('[data-rule-id]');
+        const row = handle.closest(rowSelector);
         const currentRows = rows();
         const from = currentRows.indexOf(row);
         const to = from + (event.key === 'ArrowUp' ? -1 : 1);
         if (from < 0 || to < 0 || to >= currentRows.length) return;
 
         event.preventDefault();
-        await reference.invokeMethodAsync('ReorderAsync', row.dataset.ruleId, to);
+        await reorder(row, to);
     };
 
     list.addEventListener('pointerdown', pointerDown);

@@ -116,17 +116,42 @@ public sealed class RouterSettingsTests {
         Assert.Throws<ArgumentException>(() => GlobalConfigurationValidator.Validate(config));
     }
 
-    [Fact]
-    public void Validation_rejects_missing_target_wrong_rule_set_source_bad_cidr_port_and_null_collection() {
-        var geoIpSet = new RouterRuleSet
-            { Name = "geo", Source = RouterRuleSetSource.GeoIpCatalog, CatalogName = "country" };
+    [Theory]
+    [InlineData("../outside")]
+    [InlineData("sub/path")]
+    [InlineData("..")]
+    public void Validation_rejects_unsafe_custom_rule_set_tags(string tag) {
         var request = new RouterSettingsRequest {
             Router = new RouterSettingsDto {
-                RuleSets = [geoIpSet],
+                RuleSetSources =
+                    [new RouterRuleSetSource { Name = "Test", TagName = tag, Url = "https://example.org/rules.srs" }]
+            }
+        };
+        new RouterSettingsValidator().Validate(request).IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Validation_reports_null_custom_source_entries_without_throwing() {
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                RuleSetSources = [null!]
+            }
+        };
+        var action = () => new RouterSettingsValidator().Validate(request);
+        action.Should().NotThrow();
+        request.Router.RuleSetSources = null!;
+        action = () => new RouterSettingsValidator().Validate(request);
+        action.Should().NotThrow();
+    }
+
+    [Fact]
+    public void Validation_rejects_missing_target_unknown_rule_set_bad_cidr_port_and_null_collection() {
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                Enabled = true,
                 Rules = [
                     new RouterRule {
-                        Name = "rule", Enabled = true, Domains = ["example.org"], GeoSiteRuleSetIds = [geoIpSet.Id],
-                        DestinationCidrs = ["300.1.2.3/33"],
+                        Name = "rule", Enabled = true, TargetsText = "example.org\nruleset:missing-tag\n300.1.2.3/33",
                         DestinationPorts = [new RouterDestinationPortRange { From = 500, To = 100 }]
                     }
                 ],
@@ -137,8 +162,9 @@ public sealed class RouterSettingsTests {
         var failures = validator.Validate(request);
         failures.IsValid.Should().BeFalse();
         failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("Default route targets"));
-        failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("Rule set references"));
-        failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("CIDRs"));
+        failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("Line 2: Rule set 'missing-tag'"));
+        failures.Errors.Should()
+            .Contain(failure => failure.ErrorMessage.Contains("Line 3: Invalid IP address or CIDR"));
         failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("port ranges"));
         request.Router.Rules = null!;
         validator.Validate(request).IsValid.Should().BeFalse();
@@ -149,7 +175,7 @@ public sealed class RouterSettingsTests {
         var validator = new RouterSettingsValidator();
         var nodeId = Guid.NewGuid();
         var validRule = new RouterRule {
-            Name = "scoped", Enabled = true, Domains = ["example.org"],
+            Name = "scoped", Enabled = true, TargetsText = "example.org",
             NodeScope = RouterRuleNodeScope.Include, NodeIds = [nodeId]
         };
         var request = new RouterSettingsRequest { Router = new RouterSettingsDto { Rules = [validRule] } };
@@ -246,7 +272,7 @@ public sealed class RouterSettingsTests {
                     Rules = [
                         new RouterRule {
                             Name = "scoped", NodeScope = RouterRuleNodeScope.Exclude, NodeIds = [nodeId],
-                            Domains = ["example.org"], Route = route
+                            TargetsText = "example.org", Route = route
                         }
                     ],
                     NodeDefaultRoutes = [new RouterNodeDefaultRoute { NodeId = nodeId, Route = route }]
@@ -279,9 +305,8 @@ public sealed class RouterSettingsTests {
         var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
         using var globalConfigurationService =
             new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
-        var synchronizer = new RouterRuleSetSynchronizer(new EmptyHttpClientFactory(),
+        var synchronizer = new RouterRuleSetSynchronizer(new RouterRuleSetStore(store), null!,
             NullLogger<RouterRuleSetSynchronizer>.Instance);
-        var warpAccountService = new WarpAccountService(store);
 
         var service =
             new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer);
@@ -311,7 +336,7 @@ public sealed class RouterSettingsTests {
         using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
         using var globalConfigurationService =
             new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
-        var synchronizer = new RouterRuleSetSynchronizer(new EmptyHttpClientFactory(),
+        var synchronizer = new RouterRuleSetSynchronizer(new RouterRuleSetStore(store), null!,
             NullLogger<RouterRuleSetSynchronizer>.Instance);
         var service =
             new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), synchronizer);
@@ -334,31 +359,6 @@ public sealed class RouterSettingsTests {
                 Router = new RouterSettingsDto { Enabled = true, Exits = exits }
             }, timeout.Token);
         }
-    }
-
-    [Fact]
-    public void Catalog_rule_sets_ignore_unused_url_but_custom_urls_require_matching_extension() {
-        var validator = new RouterSettingsValidator();
-        var catalogRequest = new RouterSettingsRequest {
-            Router = new RouterSettingsDto {
-                RuleSets = [
-                    new RouterRuleSet {
-                        Id = Guid.NewGuid(), Name = "catalog", Source = RouterRuleSetSource.GeoIpCatalog,
-                        CatalogName = "us", Format = RouterRuleSetFormat.Binary,
-                        Url = "https://legacy.example/unused.txt"
-                    }
-                ]
-            }
-        };
-        validator.Validate(catalogRequest).IsValid.Should().BeTrue();
-
-        catalogRequest.Router.RuleSets[0].Source = RouterRuleSetSource.CustomUrl;
-        catalogRequest.Router.RuleSets[0].Url = "https://rules.example/list.json";
-        catalogRequest.Router.RuleSets[0].Format = RouterRuleSetFormat.Binary;
-        validator.Validate(catalogRequest).IsValid.Should().BeFalse();
-
-        catalogRequest.Router.RuleSets[0].Url = "https://rules.example/list.srs";
-        validator.Validate(catalogRequest).IsValid.Should().BeTrue();
     }
 
     [Fact]
@@ -406,18 +406,5 @@ public sealed class RouterSettingsTests {
         status.Exits.Should().ContainSingle().Which.ExitId.Should().Be(exitId);
         status.Exits[0].DelayMilliseconds.Should().Be(17);
         status.Routes.Should().ContainSingle().Which.SelectedOutbound.Should().Be("router-exit");
-    }
-
-    private sealed class EmptyHttpClientFactory : IHttpClientFactory {
-        public HttpClient CreateClient(string name) {
-            return new HttpClient(new EmptyHttpMessageHandler());
-        }
-    }
-
-    private sealed class EmptyHttpMessageHandler : HttpMessageHandler {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
-            CancellationToken cancellationToken) {
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-        }
     }
 }

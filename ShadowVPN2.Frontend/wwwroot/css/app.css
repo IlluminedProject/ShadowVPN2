@@ -22,6 +22,132 @@
     padding: 0;
 }
 
+.router-rule-row {
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.router-rule-row:last-child {
+    border-bottom: 0;
+}
+
+.router-rule-row > td {
+    padding: .55rem .25rem;
+    vertical-align: middle;
+}
+
+.router-rule-row__handle-cell,
+.router-rule-row__toggle-cell {
+    width: 2.5rem;
+    text-align: center;
+}
+
+.router-rule-row__handle-cell .router-rule-row__handle {
+    margin-inline: auto;
+}
+
+.router-rule-row__toggle-cell .router-rule-row__toggle {
+    margin: 0 auto;
+}
+
+.router-rule-row__content-cell {
+    min-width: 0;
+}
+
+.router-rule-row__content-cell .router-rule-row__content {
+    width: 100%;
+}
+
+.router-rule-row__action-cell {
+    width: 1%;
+    white-space: nowrap;
+    text-align: end;
+}
+
+.router-rule-row--disabled {
+    opacity: .68;
+}
+
+.router-rule-row__handle,
+.router-rule-row__handle-placeholder {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    color: var(--bs-secondary-color);
+}
+
+.router-rule-row__handle {
+    border: 0;
+    border-radius: .35rem;
+    background: transparent;
+    cursor: grab;
+    touch-action: none;
+    font-size: 1.25rem;
+}
+
+.router-rule-row__handle:active {
+    cursor: grabbing;
+}
+
+.router-rule-row__handle:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.router-rule-row__toggle {
+    margin: 0;
+}
+
+.router-rule-row__content {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: .25rem;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: start;
+}
+
+.router-rule-row__content:hover .router-rule-row__name {
+    text-decoration: underline;
+}
+
+.router-rule-row__name {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.router-rule-row__badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .25rem;
+}
+
+.router-rule-row__badges .badge {
+    font-size: .7rem;
+    font-weight: 500;
+}
+
+.router-rule-row__delete {
+    grid-column: 4;
+    grid-row: 1;
+}
+
+.router-rule-row--dragging {
+    opacity: .35;
+}
+
+.router-rule-row--drop-target {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: -2px;
+}
+
 .page article.router-rule-row {
     max-width: none;
     margin: 0;

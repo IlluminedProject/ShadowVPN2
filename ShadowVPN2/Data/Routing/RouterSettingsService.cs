@@ -3,6 +3,8 @@ using FluentValidation;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Protocols;
 using ShadowVPN2.Data.SingBox;
+using ShadowVPN2.Entities;
+using ShadowVPN2.Exceptions;
 using EntityRouterConfiguration = ShadowVPN2.Entities.Routing.RouterConfiguration;
 
 namespace ShadowVPN2.Data.Routing;
@@ -20,7 +22,7 @@ public sealed class RouterSettingsService(
             Exits = configuration.Router.Exits,
             Groups = configuration.Router.Groups,
             Rules = configuration.Router.Rules,
-            RuleSets = configuration.Router.RuleSets,
+            RuleSetSources = configuration.Router.RuleSetSources,
             NodeDefaultRoutes = configuration.Router.NodeDefaultRoutes,
             DefaultRoute = configuration.Router.DefaultRoute
         };
@@ -29,14 +31,9 @@ public sealed class RouterSettingsService(
     public async Task UpdateAsync(RouterSettingsRequest request, CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(request);
         await validator.ValidateAndThrowAsync(request, cancellationToken);
-        var requiredRuleSets = request.Router.Enabled
-            ? request.Router.Rules.Where(rule => rule.Enabled)
-                .SelectMany(rule => rule.GeoIpRuleSetIds.Concat(rule.GeoSiteRuleSetIds).Concat(rule.CustomRuleSetIds))
-                .Distinct()
-            : [];
-        await ruleSetSynchronizer.SynchronizeAsync(request.Router.RuleSets, RouterSingBoxExtension.RuleSetDirectory,
-            requiredRuleSets, cancellationToken: cancellationToken);
-        await globalConfigurationService.UpdateAsync(configuration => {
+        await SynchronizeAsync(false, cancellationToken, ApplyConfiguration);
+
+        void ApplyConfiguration(EntityGlobalConfiguration configuration) {
             if (request.Router.Enabled) {
                 configuration.RouterSecrets.RelayUsername =
                     string.IsNullOrWhiteSpace(configuration.RouterSecrets.RelayUsername)
@@ -55,14 +52,37 @@ public sealed class RouterSettingsService(
                 Exits = request.Router.Exits,
                 Groups = request.Router.Groups,
                 Rules = request.Router.Rules,
-                RuleSets = request.Router.RuleSets,
+                RuleSetSources = request.Router.RuleSetSources,
                 NodeDefaultRoutes = request.Router.NodeDefaultRoutes,
                 DefaultRoute = request.Router.DefaultRoute
             };
             GlobalConfigurationValidator.Validate(configuration);
-        }, cancellationToken);
+        }
     }
 
+    public Task<RouterRuleSetIndexResponse> GetRuleSetIndexAsync(CancellationToken cancellationToken = default) {
+        return ruleSetSynchronizer.GetRuleSetIndexAsync(cancellationToken);
+    }
+
+    public Task<RouterRuleSetRefreshResponse> RefreshRuleSetsAsync(CancellationToken cancellationToken = default) {
+        return SynchronizeAsync(true, cancellationToken);
+    }
+
+    public Task<RouterRuleSetRefreshResponse> RefreshStaleRuleSetsAsync(CancellationToken cancellationToken) {
+        return ruleSetSynchronizer.SynchronizeConfigurationAsync(RouterSingBoxExtension.RuleSetDirectory,
+            false, true, cancellationToken);
+    }
+
+    private async Task<RouterRuleSetRefreshResponse> SynchronizeAsync(bool forceRefresh,
+        CancellationToken cancellationToken, Action<EntityGlobalConfiguration>? updateConfiguration = null) {
+        try {
+            return await ruleSetSynchronizer.SynchronizeConfigurationAsync(RouterSingBoxExtension.RuleSetDirectory,
+                forceRefresh, false, cancellationToken, updateConfiguration);
+        }
+        catch (RouterRuleSetSynchronizationException exception) {
+            throw new AppException(StatusCodes.Status400BadRequest, exception.Message);
+        }
+    }
 
     private static string GenerateSecret() {
         return Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

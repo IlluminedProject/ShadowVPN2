@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FluentValidation;
 using ShadowVPN2.Exceptions;
 
 namespace ShadowVPN2.Infrastructure.Middleware;
@@ -15,7 +16,7 @@ public class ExceptionHandlingMiddleware(RequestDelegate next, ILogger<Exception
             var statusCode = ex switch {
                 UnauthorizedAccessException => StatusCodes.Status401Unauthorized,
                 KeyNotFoundException => StatusCodes.Status404NotFound,
-                ArgumentException => StatusCodes.Status400BadRequest,
+                ArgumentException or ValidationException => StatusCodes.Status400BadRequest,
                 AppException appEx => appEx.StatusCode,
                 _ => StatusCodes.Status500InternalServerError
             };

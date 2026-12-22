@@ -103,8 +103,17 @@ public sealed class RavenServerFixture : IAsyncLifetime {
             _process = null;
         }
 
-        if (Directory.Exists(_directory))
-            Directory.Delete(_directory, true);
+        // On Windows, directory handles can outlive the server's process-exit notification briefly.
+        for (var attempt = 0; Directory.Exists(_directory); attempt++) {
+            try {
+                Directory.Delete(_directory, true);
+                break;
+            }
+            catch (Exception exception) when (OperatingSystem.IsWindows() && attempt < 5 &&
+                                              exception is UnauthorizedAccessException or IOException) {
+                await Task.Delay(50 << attempt);
+            }
+        }
     }
 
     public async Task<IDocumentStore> CreateStoreAsync(CancellationToken cancellationToken = default) {

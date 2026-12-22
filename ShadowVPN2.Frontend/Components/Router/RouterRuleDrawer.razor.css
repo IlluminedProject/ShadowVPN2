@@ -23,33 +23,37 @@
     margin: 0;
 }
 
-.router-rule-tokenbox {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: .5rem;
-    min-height: 2.5rem;
-    padding: .375rem .5rem;
-    border: 1px solid var(--bs-border-color);
-    border-radius: var(--bs-border-radius);
-    cursor: text;
-}
-
-.router-rule-tokenbox__input {
-    flex: 1 1 12rem;
-    min-width: 8rem;
-    border: 0;
-    outline: 0;
-    color: var(--bs-body-color);
-    background: transparent;
-}
-
-.router-rule-tokenbox__input:focus-visible {
+.router-rule-drawer :is(textarea, input, button, select):focus-visible {
     outline: 2px solid var(--bs-primary);
     outline-offset: 2px;
 }
 
-.router-rule-suggestions {
-    max-height: 12rem;
-    overflow-y: auto;
+.target-suggestions[hidden] {
+    display: none;
+}
+
+.target-suggestions {
+    position: fixed;
+    z-index: 1;
+    max-height: 16rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--bs-border-radius);
+    box-shadow: var(--bs-box-shadow);
+}
+
+.target-suggestions ::deep [role="option"] {
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.target-suggestions ::deep [aria-selected="true"] {
+    background-color: var(--bs-primary-bg-subtle);
+    color: var(--bs-primary-text-emphasis);
+}
+
+.target-diagnostics {
+    block-size: 4.5rem;
+    overflow: auto;
+    overscroll-behavior: contain;
 }

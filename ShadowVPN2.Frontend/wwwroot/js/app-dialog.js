@@ -13,6 +13,10 @@ export function open(element, reference, busy, lightDismiss = true) {
             state.closing = false;
         }
     };
+    const preventSearchSubmit = event => {
+        if (event.key === 'Enter' && !event.isComposing && event.target.matches('[data-dialog-prevent-enter-submit]'))
+            event.preventDefault();
+    };
     let startedOutside = false;
     const outside = event => {
         const bounds = element.getBoundingClientRect();
@@ -36,6 +40,7 @@ export function open(element, reference, busy, lightDismiss = true) {
     const cleanup = () => {
         observer.disconnect();
         element.removeEventListener('cancel', cancel);
+        element.removeEventListener('keydown', preventSearchSubmit);
         element.removeEventListener('close', restoreFocus);
         element.removeEventListener('pointerdown', pointerDown);
         element.removeEventListener('click', click);
@@ -45,6 +50,7 @@ export function open(element, reference, busy, lightDismiss = true) {
     };
     dialogs.set(element, {state, cleanup});
     element.addEventListener('cancel', cancel);
+    element.addEventListener('keydown', preventSearchSubmit);
     element.addEventListener('close', restoreFocus);
     element.addEventListener('pointerdown', pointerDown);
     element.addEventListener('click', click);

@@ -1,0 +1,101 @@
+.protocol-picker__field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    min-height: 2.5rem;
+    cursor: text;
+}
+
+.protocol-picker__field:focus-within {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.protocol-picker__field > input {
+    flex: 1 1 8rem;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: inherit;
+}
+
+.protocol-picker__field > input::placeholder {
+    color: var(--bs-secondary-color);
+}
+
+.protocol-picker__chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: var(--bs-border-radius);
+    background: transparent;
+    color: var(--bs-body-color);
+}
+
+.protocol-picker__chip-label {
+    display: inline-flex;
+    align-items: center;
+    gap: .5rem;
+    min-width: 0;
+    min-height: 1.5rem;
+    padding-inline: .5rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: inherit;
+    background: var(--bs-secondary-bg);
+    font-size: .875rem;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.protocol-picker__chip:hover .protocol-picker__chip-label {
+    background: var(--bs-tertiary-bg);
+}
+
+.protocol-picker__chip:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.protocol-picker__list {
+    position: fixed;
+    z-index: 2;
+    max-height: 14rem;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border-radius: var(--bs-border-radius);
+    background: var(--bs-body-bg);
+    box-shadow: var(--bs-box-shadow);
+}
+
+.protocol-picker__list[hidden] {
+    display: none;
+}
+
+.protocol-picker__list .list-group-item {
+    width: 100%;
+}
+
+@media (max-width: 575.98px) {
+    .protocol-picker__field {
+        row-gap: 0;
+    }
+
+    .protocol-picker__chip {
+        min-width: 2.75rem;
+        min-height: 2.75rem;
+    }
+
+    .protocol-picker__chip-label {
+        width: 100%;
+    }
+
+    .protocol-picker__field > input,
+    .protocol-picker__list button {
+        min-height: 2.75rem;
+    }
+}

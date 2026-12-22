@@ -1,0 +1,165 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+@{ var options = GetOptions(); }
+<label class="form-label" for="@Id">Protocols (optional)</label>
+<div class="protocol-picker">
+    <div @ref="_field" class="form-control protocol-picker__field">
+        @foreach (var protocol in Selected.Distinct())
+        {
+            var label = RouterTrafficProtocols.Labels.GetValueOrDefault(protocol, protocol);
+            <button @key="protocol" type="button" class="protocol-picker__chip" aria-label="Remove @label"
+                    @onclick="() => RemoveAsync(protocol)">
+                <span class="protocol-picker__chip-label">
+                    <span>@label</span><span aria-hidden="true">×</span>
+                </span>
+            </button>
+        }
+        <input @ref="_input" id="@Id" type="text" role="combobox" aria-autocomplete="list"
+               aria-expanded="@(_open ? "true" : "false")" aria-controls="@ListId"
+               aria-activedescendant="@(_open && _active >= 0 && _active < options.Length ? OptionId(_active) : null)"
+               autocomplete="off" spellcheck="false" placeholder="Search protocols" data-dialog-prevent-enter-submit
+               @bind="_query" @bind:event="oninput" @bind:after="SearchChanged"
+               @onfocus="Open" @onclick="Open" @onblur="Close"/>
+    </div>
+    <ul @ref="_list" id="@ListId" class="list-group list-unstyled protocol-picker__list" role="listbox"
+        aria-label="Available protocols" hidden="@(!_open)">
+        @if (_open)
+        {
+            @if (options.Length == 0)
+            {
+                <li class="list-group-item text-body-secondary"
+                    role="presentation">@(string.IsNullOrWhiteSpace(_query) ? "All protocols selected" : "No matching protocols")</li>
+            }
+
+            @for (var index = 0; index < options.Length; index++)
+            {
+                var (value, label) = options[index];
+                var active = index == _active;
+                <li @key="value" role="presentation">
+                    <button type="button" id="@OptionId(index)"
+                            class="list-group-item list-group-item-action @(active ? "active" : null)"
+                            role="option" aria-selected="@(active ? "true" : "false")" tabindex="-1"
+                            @onmousedown:preventDefault @onclick="() => SelectAsync(value)">@label</button>
+                </li>
+            }
+        }
+    </ul>
+</div>
+
+@code {
+    [Parameter][EditorRequired] public string Id { get; set; } = string.Empty;
+    [Parameter][EditorRequired] public List<string> Selected { get; set; } = [];
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private ElementReference _field;
+    private ElementReference _input;
+    private ElementReference _list;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<RouterProtocolPicker>? _reference;
+    private string _query = string.Empty;
+    private bool _open;
+    private int _active = -1;
+    private string ListId => $"{Id}-options";
+    private string OptionId(int index)
+    {
+        return $"{Id}-option-{index}";
+    }
+
+    private KeyValuePair<string, string>[] GetOptions()
+    {
+        if (!_open) return [];
+        var query = _query.Trim();
+        return RouterTrafficProtocols.Labels.Where(option => !Selected.Contains(option.Key) &&
+                                                             (option.Key.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                                                              option.Value.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
+    }
+
+    private void Open()
+    {
+        _open = true;
+    }
+
+    private void Close()
+    {
+        _open = false;
+        _query = string.Empty;
+        _active = -1;
+    }
+
+    private void SearchChanged()
+    {
+        _active = -1;
+        Open();
+    }
+
+    private async Task SelectAsync(string protocol)
+    {
+        if (Selected.Contains(protocol)) return;
+        Selected.Add(protocol);
+        _query = string.Empty;
+        _active = -1;
+        await Changed.InvokeAsync();
+    }
+
+    private async Task RemoveAsync(string protocol)
+    {
+        if (Selected.RemoveAll(value => value == protocol) == 0) return;
+        _active = -1;
+        await Changed.InvokeAsync();
+        if (_module is not null) await _module.InvokeVoidAsync("focus", _input);
+    }
+
+    [JSInvokable]
+    public async Task HandleKeyAsync(string key)
+    {
+        switch (key)
+        {
+            case "Escape": Close(); break;
+            case "Backspace" when _query.Length == 0 && Selected.Count != 0:
+                await RemoveAsync(Selected[^1]);
+                break;
+            case "Enter" when !_open: Open(); break;
+            case "ArrowDown" or "ArrowUp" or "Enter":
+                Open();
+                var options = GetOptions();
+                if (options.Length == 0) break;
+                if (key == "Enter") await SelectAsync(options[_active < 0 ? 0 : _active].Key);
+                else if (key == "ArrowDown") _active = (_active + 1) % options.Length;
+                else _active = _active <= 0 ? options.Length - 1 : _active - 1;
+                break;
+        }
+
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterProtocolPicker.razor.js");
+            _reference = DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("attach", _field, _input, _list, _reference);
+        }
+
+        if (_open && _module is not null) await _module.InvokeVoidAsync("refresh", _input);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_module is null) return;
+            await _module.InvokeVoidAsync("dispose", _input);
+            await _module.DisposeAsync();
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+        finally
+        {
+            _reference?.Dispose();
+        }
+    }
+
+}
