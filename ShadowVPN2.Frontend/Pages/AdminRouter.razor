@@ -30,10 +30,10 @@
                            Message="Discard all unsaved router changes and restore the last loaded or saved settings?"
                            ConfirmText="Reset changes" OnConfirm="ResetChanges" OnCancel="() => _resetRequested = false"/>
         }
-        <EditForm EditContext="_editContext" OnValidSubmit="SaveAsync" OnInvalidSubmit="ShowValidation"
-                  class="@("router-page " + (_editorState.IsDirty ? "router-dirty" : string.Empty))">
+
+        <EditForm EditContext="_editContext" OnValidSubmit="SaveAsync" OnInvalidSubmit="ShowValidation">
             <Blazilla.FluentValidator Validator="_validator"/>
-            <fieldset disabled="@_saving">
+            <fieldset class="router-page" disabled="@_saving">
                 <legend class="visually-hidden">Router configuration</legend>
                 <header class="page-header d-flex flex-wrap align-items-center justify-content-between gap-3">
                     <div>
