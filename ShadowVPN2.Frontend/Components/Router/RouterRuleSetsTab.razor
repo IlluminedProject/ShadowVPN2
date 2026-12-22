@@ -229,9 +229,10 @@
     <RouterDrawer Title="@SourceName(sourceToEdit)" OnClose="() => _editing = null">
         <div class="d-grid gap-3">
             <div>
-                <label class="form-label" for="router-source-name">Name</label>
-                <InputText id="router-source-name" class="form-control" @bind-Value="sourceToEdit.Name"/>
-                <ValidationMessage For="() => sourceToEdit.Name"/>
+                <label class="form-label" for="router-source-name">Name (optional)</label>
+                <InputText id="router-source-name" class="form-control" placeholder="@sourceToEdit.GetNamePlaceholder()"
+                           @bind-Value:get="sourceToEdit.Name"
+                           @bind-Value:set="value => sourceToEdit.Name = string.IsNullOrWhiteSpace(value) ? null : value"/>
             </div>
             @if (sourceToEdit.Kind == RouterRuleSetSourceKind.Url)
             {
@@ -336,7 +337,7 @@
 
     private static string SourceName(RouterRuleSetSource source)
     {
-        return string.IsNullOrWhiteSpace(source.Name) ? "Rule-set source" : source.Name;
+        return source.GetDisplayName();
     }
 
     private static string? PublicLink(string? url)
@@ -461,7 +462,6 @@
         _editing = new RouterRuleSetSource
         {
                 Kind = kind,
-                Name = preset?.Name ?? (kind == RouterRuleSetSourceKind.Inline ? "New custom list" : "New URL source"),
                 Url = preset?.Url,
                 Format = preset?.Format ?? RouterRuleSetSourceFormat.Auto,
                 TagPrefix = preset?.TagPrefix,

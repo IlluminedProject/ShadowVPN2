@@ -93,7 +93,6 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                 .WithMessage("Rule-set source IDs must be unique and non-empty");
             RuleForEach(x => x.Router.RuleSetSources).NotNull().WithMessage("Rule-set source entries cannot be null")
                 .ChildRules(source => {
-                    source.RuleFor(x => x.Name).NotEmpty();
                     source.RuleFor(x => x.Kind).IsInEnum();
                     source.RuleFor(x => x.Format).IsInEnum();
                     source.RuleFor(x => x.Url).Must(IsHttpsRuleSetUrl).When(x => x.Kind == RouterRuleSetSourceKind.Url)

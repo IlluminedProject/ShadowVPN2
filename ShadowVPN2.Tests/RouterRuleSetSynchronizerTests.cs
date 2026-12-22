@@ -238,7 +238,7 @@ public sealed class RouterRuleSetSynchronizerTests {
         await store.SaveAsync(snapshot, new EntityRouterRuleSetIndex {
             Sources = [
                 new RouterRuleSetSourceStatus {
-                    SourceId = source.Id, SourceName = source.Name, LastSyncedAt = DateTimeOffset.UtcNow,
+                    SourceId = source.Id, SourceName = source.GetDisplayName(), LastSyncedAt = DateTimeOffset.UtcNow,
                     Fingerprint = RouterRuleSetSourceFingerprint.Compute(source),
                     Tags = [new RouterRuleSetTag { Tag = "catalog:removed" }]
                 }
@@ -334,7 +334,7 @@ public sealed class RouterRuleSetSynchronizerTests {
         await store.SaveAsync(await store.LoadSnapshotAsync(default), new EntityRouterRuleSetIndex {
             Sources = [
                 new RouterRuleSetSourceStatus {
-                    SourceId = source.Id, SourceName = source.Name, LastSyncedAt = indexedAt,
+                    SourceId = source.Id, SourceName = source.GetDisplayName(), LastSyncedAt = indexedAt,
                     Fingerprint = RouterRuleSetSourceFingerprint.Compute(source),
                     Tags = [new RouterRuleSetTag { Tag = "catalog:used" }]
                 }

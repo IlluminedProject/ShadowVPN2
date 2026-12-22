@@ -17,7 +17,7 @@ public static class RouterRuleSetTagResolver {
                 }
                 else {
                     var winner = winners[tag.Tag];
-                    resolved.Add(new RouterRuleSetResolvedTag(source, tag, winner.Id, winner.Name));
+                    resolved.Add(new RouterRuleSetResolvedTag(source, tag, winner.Id, winner.GetDisplayName()));
                 }
             }
         }
@@ -94,7 +94,7 @@ public static class RouterRuleSetTagResolver {
         }
 
         if (!winner.Tag.SupportsAttributes && !winner.Tag.SupportsPrebuiltAttributes) {
-            error = $"Rule set '{baseTag}' from '{winner.Source.Name}' does not support attributes";
+            error = $"Rule set '{baseTag}' from '{winner.Source.GetDisplayName()}' does not support attributes";
             return false;
         }
 
@@ -103,7 +103,7 @@ public static class RouterRuleSetTagResolver {
         if (inverted) {
             if (!winner.Tag.SupportsAttributes) {
                 error =
-                    $"Rule set '{baseTag}' from '{winner.Source.Name}' supports only prebuilt attributes and cannot invert them";
+                    $"Rule set '{baseTag}' from '{winner.Source.GetDisplayName()}' supports only prebuilt attributes and cannot invert them";
                 return false;
             }
 
@@ -113,7 +113,7 @@ public static class RouterRuleSetTagResolver {
         var canonicalAttribute = winner.Tag.Attributes.FirstOrDefault(value =>
             value.Equals(attribute, StringComparison.OrdinalIgnoreCase));
         if (canonicalAttribute == null) {
-            error = $"Rule set '{baseTag}' from '{winner.Source.Name}' has no attribute '{attribute}'";
+            error = $"Rule set '{baseTag}' from '{winner.Source.GetDisplayName()}' has no attribute '{attribute}'";
             return false;
         }
 

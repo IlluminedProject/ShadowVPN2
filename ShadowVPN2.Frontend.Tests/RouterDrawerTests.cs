@@ -200,7 +200,7 @@ public sealed class RouterDrawerTests {
         await page.SubmitAsync();
 
         var drawer = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
-        Assert.NotEmpty(drawer.ValidationMessagesFor("router-source-name"));
+        Assert.Empty(drawer.ValidationMessagesFor("router-source-name"));
         Assert.Contains("Invalid rule-set tag name", drawer.ValidationMessagesFor("router-source-tag"));
         Assert.Contains("Inline rule-set sources must contain at least one target",
             drawer.ValidationMessagesFor("router-source-inline"));

@@ -51,7 +51,7 @@ public static class RouterTargetSuggestions {
                     ? "ruleset:" + value
                     : value;
                 if (insertion.Equals(query, StringComparison.OrdinalIgnoreCase)) return;
-                candidates.Add((insertion, tag, entry.Source.Id, entry.Source.Name, match == 0 ? 0 : 1));
+                candidates.Add((insertion, tag, entry.Source.Id, entry.Source.GetDisplayName(), match == 0 ? 0 : 1));
             }
         }
 
@@ -60,7 +60,7 @@ public static class RouterTargetSuggestions {
             var shadowed = entries.Where(candidate => candidate.ShadowedBySourceId == item.SourceId &&
                                                       candidate.Tag.Tag.Equals(item.Tag,
                                                           StringComparison.OrdinalIgnoreCase))
-                .Select(candidate => candidate.Source.Name).Distinct().ToArray();
+                .Select(candidate => candidate.Source.GetDisplayName()).Distinct().ToArray();
             var description = shadowed.Length == 0
                 ? item.SourceName
                 : item.SourceName + " · overrides " + string.Join(", ", shadowed);

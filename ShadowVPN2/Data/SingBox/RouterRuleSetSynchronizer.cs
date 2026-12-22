@@ -86,7 +86,7 @@ public sealed class RouterRuleSetSynchronizer(
                 previousStatuses.TryGetValue(source.Id, out var old);
                 if (old?.Fingerprint != fingerprint) old = null;
                 changed |= old is not null &&
-                           (old.SourceName != source.Name || previous.SourceFingerprints is not null);
+                           (old.SourceName != source.GetDisplayName() || previous.SourceFingerprints is not null);
                 if (!forceRefresh && (!indexSources ||
                                       (old is { Error: null, LastSyncedAt: { } lastSync } &&
                                        now - lastSync < RefreshInterval))) {
@@ -101,7 +101,8 @@ public sealed class RouterRuleSetSynchronizer(
                     changed = true;
                 }
                 catch (Exception exception) when (IsSourceError(exception)) {
-                    logger.LogWarning(exception, "Failed to index router rule-set source {SourceName}", source.Name);
+                    logger.LogWarning(exception, "Failed to index router rule-set source {SourceName}",
+                        source.GetDisplayName());
                     statuses.Add(CreateStatus(source, old?.Tags ?? [], old?.LastSyncedAt, exception.Message));
                     changed |= old?.Error != exception.Message;
                 }
@@ -130,7 +131,7 @@ public sealed class RouterRuleSetSynchronizer(
                     }
                     catch (Exception exception) when (IsSourceError(exception)) {
                         throw new RouterRuleSetSynchronizationException(
-                            $"Rule set '{tag}' could not be prepared from '{source.Name}': {exception.Message}",
+                            $"Rule set '{tag}' could not be prepared from '{source.GetDisplayName()}': {exception.Message}",
                             exception);
                     }
                 }
@@ -165,12 +166,12 @@ public sealed class RouterRuleSetSynchronizer(
                 catch (Exception exception) when (exception is not RouterRuleSetSynchronizationException &&
                                                   IsSourceError(exception)) {
                     logger.LogWarning(exception, "Failed to prepare router rule-set tag {Tag} from {SourceName}",
-                        tag, source.Name);
+                        tag, source.GetDisplayName());
                     statuses[statuses.IndexOf(sourceStatus)] = CreateStatus(source, sourceStatus.Tags,
                         sourceStatus.LastSyncedAt, exception.Message);
                     if (cached is null) {
                         throw new RouterRuleSetSynchronizationException(
-                            $"Rule set '{tag}' could not be prepared from '{source.Name}': {exception.Message}",
+                            $"Rule set '{tag}' could not be prepared from '{source.GetDisplayName()}': {exception.Message}",
                             exception);
                     }
 
@@ -218,7 +219,8 @@ public sealed class RouterRuleSetSynchronizer(
             if (!artifacts.TryGetValue(tag, out var artifact) || artifact.SourceId != winner.Source.Id ||
                 statuses.GetValueOrDefault(artifact.SourceId)?.Fingerprint !=
                 RouterRuleSetSourceFingerprint.Compute(winner.Source))
-                throw new InvalidOperationException($"Rule-set artifact '{tag}' is missing for '{winner.Source.Name}'");
+                throw new InvalidOperationException(
+                    $"Rule-set artifact '{tag}' is missing for '{winner.Source.GetDisplayName()}'");
             var path = await store.MaterializeAsync(artifact, directory, cancellationToken);
             materialized.Add(new RouterRuntimeRuleSet(tag, artifact.Format, path));
         }
@@ -281,7 +283,7 @@ public sealed class RouterRuleSetSynchronizer(
         IReadOnlyList<RouterRuleSetTag> tags, DateTimeOffset? lastSynced, string? error) {
         return new RouterRuleSetSourceStatus {
             SourceId = source.Id,
-            SourceName = source.Name,
+            SourceName = source.GetDisplayName(),
             Fingerprint = RouterRuleSetSourceFingerprint.Compute(source),
             Tags = tags,
             LastSyncedAt = lastSynced,
