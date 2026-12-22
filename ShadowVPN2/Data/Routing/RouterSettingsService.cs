@@ -80,7 +80,7 @@ public sealed class RouterSettingsService(
                 forceRefresh, false, cancellationToken, updateConfiguration);
         }
         catch (RouterRuleSetSynchronizationException exception) {
-            throw new AppException(StatusCodes.Status400BadRequest, exception.Message);
+            throw new AppException(StatusCodes.Status400BadRequest, exception.Message, exception);
         }
     }
 

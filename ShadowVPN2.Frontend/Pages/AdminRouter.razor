@@ -46,9 +46,12 @@
                     </div>
                 </header>
                 <div class="router-validation" role="alert"><ValidationSummary/></div>
-                @if (_error is not null)
+                @if (_saveException is { } saveException)
                 {
-                    <div class="alert alert-danger" role="alert">@_error</div>
+                    <div class="alert alert-danger" role="alert">
+                        @saveException.Message
+                        <ExceptionDetails Exception="saveException"/>
+                    </div>
                 }
                 @if (_message is not null)
                 {
@@ -128,6 +131,7 @@
     private bool _saving;
     private bool _resetRequested;
     private string? _error;
+    private ApplicationServiceException? _saveException;
     private string? _message;
     private RouterTab _tab;
     private readonly HashSet<RouterTab> _invalidTabs = [];
@@ -188,7 +192,7 @@
 
         _saving = true;
         _invalidTabs.Clear();
-        _error = null;
+        _saveException = null;
         _message = null;
         try
         {
@@ -201,7 +205,7 @@
         catch (ApplicationServiceException ex)
         {
             Logger.LogWarning(ex, "Could not save router settings");
-            _error = "Could not save router settings.";
+            _saveException = ex;
         }
         finally
         {
@@ -262,7 +266,7 @@
         _savedExitIds = _request.Router.Exits.Select(exit => exit.Id).ToHashSet();
         _editContext = new EditContext(_request);
         _editContext.OnFieldChanged += OnFieldChanged;
-        _error = null;
+        _saveException = null;
         _message = null;
         _invalidTabs.Clear();
         _invalidGroups.Clear();
