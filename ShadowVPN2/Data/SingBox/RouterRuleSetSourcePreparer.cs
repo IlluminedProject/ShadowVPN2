@@ -5,6 +5,29 @@ using ShadowVPN2.Contracts.Routing;
 namespace ShadowVPN2.Data.SingBox;
 
 public sealed class RouterRuleSetSourcePreparer(IHttpClientFactory clients, IRouterRuleSetCli cli) {
+    internal async Task<JsonElement?> ReadTagAsync(RouterRuleSetSource source, string tag, CancellationToken token) {
+        var directory = Directory.CreateTempSubdirectory("router-tag-");
+        try {
+            var prepared = await PrepareAsync(source, directory.FullName, token);
+            var indexed =
+                prepared.Tags.FirstOrDefault(item => item.Tag.Equals(tag, StringComparison.OrdinalIgnoreCase));
+            if (indexed is null) return null;
+            var payload = await prepared.CompileAsync(indexed.Tag, token);
+            var path = payload.Path;
+            if (payload.Format == RouterRuleSetFormat.Binary) {
+                path = Path.Combine(directory.FullName, "preview.json");
+                await cli.DecompileAsync(payload.Path, path, token);
+            }
+
+            await using var stream = File.OpenRead(path);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: token);
+            return document.RootElement.Clone();
+        }
+        finally {
+            directory.Delete(true);
+        }
+    }
+
     public async Task<RouterPreparedRuleSetSource> PrepareAsync(RouterRuleSetSource source, string workingDirectory,
         CancellationToken cancellationToken) {
         var singleTag = source.TagName?.Trim();

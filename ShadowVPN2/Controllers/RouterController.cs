@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShadowVPN2.Contracts.Routing;
@@ -75,6 +76,11 @@ public sealed class RouterController(
     [Authorize(Policy = AppPermissions.Settings.Manage)]
     public Task DeleteExternalProxy(Guid id, CancellationToken ct) {
         return externalProxyService.DeleteAsync(id, ct);
+    }
+
+    [HttpGet("rulesets/{sourceId:guid}/tag")]
+    public Task<JsonElement> GetRuleSetTag(Guid sourceId, [FromQuery] string tag, CancellationToken ct) {
+        return routerSettingsService.GetRuleSetTagAsync(sourceId, tag, ct);
     }
 
     [HttpGet("rulesets/index")]

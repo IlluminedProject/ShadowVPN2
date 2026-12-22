@@ -465,6 +465,10 @@ public sealed class RouterRuleSetSynchronizerTests {
         public Func<Task>? BeforeCompile { get; set; }
         public List<string> CompiledSources { get; } = [];
 
+        public Task DecompileAsync(string input, string output, CancellationToken token) {
+            return File.WriteAllTextAsync(output, File.ReadAllText(input)[3..], token);
+        }
+
         public async Task CompileAsync(string input, string output, CancellationToken cancellationToken) {
             var source = await File.ReadAllTextAsync(input, cancellationToken);
             CompiledSources.Add(source);

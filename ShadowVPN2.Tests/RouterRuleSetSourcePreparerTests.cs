@@ -178,6 +178,10 @@ public sealed class RouterRuleSetSourcePreparerTests {
     }
 
     private sealed class RecordingCli : IRouterRuleSetCli {
+        public Task DecompileAsync(string input, string output, CancellationToken token) {
+            return Task.CompletedTask;
+        }
+
         public Task ConvertAdGuardAsync(string input, string output, CancellationToken token) {
             throw new NotSupportedException();
         }

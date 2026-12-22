@@ -1,0 +1,100 @@
+@using System.Text.Json
+@implements IDisposable
+
+@if (_error is not null)
+{
+    <p role="alert">@_error</p>
+}
+else if (_groups is null)
+{
+    <p role="status">Loading tag contents…</p>
+}
+else
+{
+    <label class="form-label">
+        Filter contents
+        <input type="search" class="form-control" @bind="_filter" @bind:event="oninput"/>
+    </label>
+    @foreach (var (kind, values) in _groups)
+    {
+        var matches = string.IsNullOrEmpty(_filter) ? values : values.Where(value => value.Contains(_filter, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (matches.Count == 0) continue;
+        <details open @key="kind">
+            <summary>@kind (@matches.Count)</summary>
+            <div style="max-height: 12rem; overflow: auto" tabindex="0" role="region" aria-label="@kind">
+                <Virtualize Items="matches" ItemSize="24" Context="value">
+                    <div class="font-monospace text-nowrap">@value</div>
+                </Virtualize>
+            </div>
+        </details>
+    }
+
+    @if (!_groups.Values.Any(values => values.Any(value => value.Contains(_filter, StringComparison.OrdinalIgnoreCase))))
+    {
+        <p class="text-body-secondary">No matching conditions.</p>
+    }
+
+    <details>
+        <summary>Rule-set JSON</summary>
+        <pre>@_json</pre>
+    </details>
+}
+
+@code {
+    [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter][EditorRequired] public Guid SourceId { get; set; }
+    [Parameter][EditorRequired] public string Tag { get; set; } = string.Empty;
+
+    private readonly CancellationTokenSource _lifetime = new();
+    private Dictionary<string, List<string>>? _groups;
+    private string _filter = string.Empty;
+    private string? _error;
+    private JsonElement _json;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var token = _lifetime.Token;
+        try
+        {
+            _json = await RouterApi.GetRuleSetTagAsync(SourceId, Tag, token);
+            token.ThrowIfCancellationRequested();
+            _groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            ReadRules(_json.GetProperty("rules"));
+        }
+        catch (ApplicationServiceException exception)
+        {
+            _error = exception.Message;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+    }
+
+    private void ReadRules(JsonElement rules)
+    {
+        foreach (var rule in rules.EnumerateArray())
+        foreach (var field in rule.EnumerateObject())
+        {
+            if (field.NameEquals("rules"))
+            {
+                ReadRules(field.Value);
+                continue;
+            }
+
+            if (!_groups!.TryGetValue(field.Name, out var values))
+                _groups.Add(field.Name, values = []);
+            if (field.Value.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var value in field.Value.EnumerateArray()) values.Add(value.ToString());
+            }
+            else values.Add(field.Value.ToString());
+        }
+    }
+
+    public void Dispose()
+    {
+        _lifetime.Cancel();
+        _lifetime.Dispose();
+    }
+
+}

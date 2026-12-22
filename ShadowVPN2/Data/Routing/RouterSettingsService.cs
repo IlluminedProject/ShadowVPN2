@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using FluentValidation;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Protocols;
@@ -58,6 +59,16 @@ public sealed class RouterSettingsService(
             };
             GlobalConfigurationValidator.Validate(configuration);
         }
+    }
+
+    public async Task<JsonElement> GetRuleSetTagAsync(Guid sourceId, string tag,
+        CancellationToken token) {
+        var configuration = await globalConfigurationService.GetAsync(token);
+        var source = configuration.Router.RuleSetSources.Find(source => source.Id == sourceId);
+        if (source is null)
+            throw new AppException(StatusCodes.Status404NotFound, "Save the source before viewing its tags.");
+        return await ruleSetSynchronizer.ReadTagAsync(source, tag, token)
+               ?? throw new AppException(StatusCodes.Status404NotFound, "The source no longer provides this tag.");
     }
 
     public Task<RouterRuleSetIndexResponse> GetRuleSetIndexAsync(CancellationToken cancellationToken = default) {

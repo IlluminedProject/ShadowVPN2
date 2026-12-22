@@ -7,6 +7,7 @@ using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Routing;
+using ShadowVPN2.Exceptions;
 
 namespace ShadowVPN2.Data.SingBox;
 
@@ -16,6 +17,16 @@ public sealed class RouterRuleSetSynchronizer(
     ILogger<RouterRuleSetSynchronizer> logger) {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(24);
     private readonly SemaphoreSlim syncLock = new(1, 1);
+
+    internal async Task<JsonElement?> ReadTagAsync(RouterRuleSetSource source, string tag, CancellationToken token) {
+        try {
+            return await preparer.ReadTagAsync(source, tag, token);
+        }
+        catch (Exception exception) when (IsSourceError(exception)) {
+            logger.LogWarning(exception, "Failed to preview rule-set source {SourceId}", source.Id);
+            throw new AppException(502, "Could not load the rule-set tag contents.", exception);
+        }
+    }
 
     public async Task<RouterRuleSetIndexResponse> GetRuleSetIndexAsync(CancellationToken cancellationToken = default) {
         var index = await store.LoadAsync(cancellationToken);

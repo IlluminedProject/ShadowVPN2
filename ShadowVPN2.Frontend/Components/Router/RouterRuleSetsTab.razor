@@ -159,7 +159,7 @@
 
 @if (_inspecting is { } inspected)
 {
-    <RouterDrawer Title="@($"Tags · {SourceName(inspected)}")" OnClose="() => _inspecting = null">
+    <RouterDrawer Title="@($"Tags · {SourceName(inspected)}")" OnClose="CloseInspector">
         @{
             var indexed = GetIndexStatus(inspected);
             var stale = IsStale(inspected, indexed);
@@ -197,7 +197,12 @@
                             var resolved = sourceEntries.GetValueOrDefault(tag.Tag);
                             <li class="tag-inspector__row">
                                 <div class="d-flex flex-wrap align-items-baseline gap-2">
-                                    <code class="text-body text-break">@tag.Tag</code>
+                                    <button type="button" class="btn btn-link p-0 text-start text-break"
+                                            aria-expanded="@(_expandedTag == tag.Tag ? "true" : "false")"
+                                            aria-label="View contents of @tag.Tag"
+                                            @onclick="() => _expandedTag = _expandedTag == tag.Tag ? null : tag.Tag">
+                                        <code class="text-body">@tag.Tag</code>
+                                    </button>
                                     @if (resolved?.ShadowedBySourceId is not null)
                                     {
                                         <span class="small text-body-secondary text-break">Shadowed by @resolved.ShadowedBySourceName</span>
@@ -210,6 +215,11 @@
                                 @if (tag.Attributes.Count > 0)
                                 {
                                     <div class="small text-body-secondary text-break">@string.Join(", ", tag.Attributes)</div>
+                                }
+                                @if (_expandedTag == tag.Tag)
+                                {
+                                    <RouterRuleSetTagContents @key="(inspected.Id, tag.Tag)" RouterApi="RouterApi"
+                                                              SourceId="inspected.Id" Tag="@tag.Tag"/>
                                 }
                             </li>
                         }
@@ -332,8 +342,15 @@
     private IJSObjectReference? _reorderModule;
     private DotNetObjectReference<RouterRuleSetsTab>? _reorderReference;
     private string _filter = string.Empty;
+    private string? _expandedTag;
     private string? _refreshMessage;
     private bool _refreshing;
+
+    private void CloseInspector()
+    {
+        _inspecting = null;
+        _expandedTag = null;
+    }
 
     private static string SourceName(RouterRuleSetSource source)
     {

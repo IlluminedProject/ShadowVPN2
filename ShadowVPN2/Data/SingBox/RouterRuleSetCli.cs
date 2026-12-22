@@ -4,6 +4,10 @@ using Microsoft.Extensions.Options;
 namespace ShadowVPN2.Data.SingBox;
 
 public sealed class RouterRuleSetCli(IOptions<SingBoxOptions> options) : IRouterRuleSetCli {
+    public Task DecompileAsync(string input, string output, CancellationToken cancellationToken) {
+        return RunAsync(["rule-set", "decompile", "--output", output, input], cancellationToken);
+    }
+
     public Task CompileAsync(string input, string output, CancellationToken cancellationToken) {
         return RunAsync(["rule-set", "compile", "--output", output, input], cancellationToken);
     }

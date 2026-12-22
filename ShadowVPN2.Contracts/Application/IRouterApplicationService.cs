@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ShadowVPN2.Contracts.Nodes;
 using ShadowVPN2.Contracts.Routing;
 
@@ -7,6 +8,7 @@ public interface IRouterApplicationService {
     Task<RouterSettingsResponse> GetSettingsAsync(CancellationToken cancellationToken = default);
     Task SaveSettingsAsync(RouterSettingsRequest request, CancellationToken cancellationToken = default);
     Task<RouterRuleSetIndexResponse> GetRuleSetIndexAsync(CancellationToken cancellationToken = default);
+    Task<JsonElement> GetRuleSetTagAsync(Guid sourceId, string tag, CancellationToken cancellationToken);
     Task<RouterRuleSetRefreshResponse> RefreshRuleSetsAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<NodeResponse>> GetNodesAsync(CancellationToken cancellationToken = default);
     Task<RouterNodeStatus?> GetRuntimeStatusAsync(Guid nodeId, CancellationToken cancellationToken = default);

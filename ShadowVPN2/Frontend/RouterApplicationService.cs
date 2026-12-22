@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using FluentValidation;
 using Raven.Client.Exceptions;
 using ShadowVPN2.Contracts.Application;
@@ -35,6 +36,17 @@ public sealed class RouterApplicationService(
         }
         catch (AppException exception) {
             throw TranslateWarpException(exception);
+        }
+    }
+
+    public async Task<JsonElement> GetRuleSetTagAsync(Guid sourceId, string tag,
+        CancellationToken cancellationToken) {
+        await userContext.RequirePolicyAsync(AppPermissions.Settings.View, cancellationToken);
+        try {
+            return await routerSettingsService.GetRuleSetTagAsync(sourceId, tag, cancellationToken);
+        }
+        catch (AppException exception) {
+            throw new ApplicationServiceException((HttpStatusCode)exception.StatusCode, exception.Message, exception);
         }
     }
 
