@@ -151,7 +151,11 @@ public sealed class RouterDrawerTests {
             return tree.Field($"source-enabled-{draft.Id:N}").Ancestors("tr").First();
         }
 
-        Assert.Contains("1 tags · 1 used · 0 shadowed", DraftRow(await page.ReadAsync()).Value);
+        static string VisibleText(XElement element) {
+            return string.Join(' ', element.Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        }
+
+        Assert.Contains("1 tags · 1 used · 0 shadowed", VisibleText(DraftRow(await page.ReadAsync())));
         await page.ClickAsync("Tags", DraftRow);
         var active = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
         Assert.Equal("local:Current", Assert.Single(active.Descendants("code")).Value);
@@ -164,7 +168,7 @@ public sealed class RouterDrawerTests {
         await page.ClickAsync($"Edit {draft.Name}", DraftRow);
         await page.ChangeAsync("router-source-tag", "local:duplicate");
         await page.ClickAsync("Done");
-        Assert.Contains("1 tags · 0 used · 1 shadowed", DraftRow(await page.ReadAsync()).Value);
+        Assert.Contains("1 tags · 0 used · 1 shadowed", VisibleText(DraftRow(await page.ReadAsync())));
         await page.ClickAsync("Tags", DraftRow);
         var shadowed = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
         Assert.Equal("local:duplicate", Assert.Single(shadowed.Descendants("code")).Value);
@@ -172,7 +176,7 @@ public sealed class RouterDrawerTests {
         await page.ClickAsync("Done");
 
         await page.CheckAsync($"source-enabled-{draft.Id:N}", false);
-        Assert.Contains("1 tags · 0 used · 0 shadowed", DraftRow(await page.ReadAsync()).Value);
+        Assert.Contains("1 tags · 0 used · 0 shadowed", VisibleText(DraftRow(await page.ReadAsync())));
         await page.ClickAsync("Tags", DraftRow);
         var disabled = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
         Assert.Equal("local:duplicate", Assert.Single(disabled.Descendants("code")).Value);
