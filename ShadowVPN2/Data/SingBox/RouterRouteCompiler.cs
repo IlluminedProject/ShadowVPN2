@@ -74,14 +74,18 @@ public sealed class RouterRouteCompiler {
         foreach (var (rule, targets) in applicableRules) {
             List<string>? setTags = null;
             foreach (var reference in targets.RuleSetReferences) {
-                if (!availableTags.TryGetValue(reference.Tag, out var ruleSet)) {
-                    throw new InvalidOperationException(
-                        $"Router rule '{rule.Name}', line {reference.LineNumber}: rule set '{reference.Tag}' has no materialized artifact");
-                }
+                if (!availableTags.TryGetValue(reference.Tag, out var ruleSet)) continue;
 
                 (setTags ??= []).Add(RouterRuleSetRuntimeTag.FromCanonical(ruleSet.Tag));
                 usedTags.Add(ruleSet.Tag);
             }
+
+            // Dropping every destination must not turn the rule into a traffic-filter-only match.
+            if (setTags is null && targets.RuleSetReferences.Count > 0 &&
+                targets.Domains.Count == 0 && targets.DomainSuffixes.Count == 0 &&
+                targets.DomainKeywords.Count == 0 && targets.DomainRegexes.Count == 0 &&
+                targets.DestinationCidrs.Count == 0)
+                continue;
 
             var selectorTag = BuildRouteTarget(rule.Route, $"router-rule-{rule.Id:N}", rule.Id);
             compiledUserRules.Add(RouterRuleMatchCompiler.Compile(rule, targets, setTags, selectorTag));

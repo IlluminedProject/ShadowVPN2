@@ -18,10 +18,16 @@ public sealed class SingBoxServiceTests {
         var connection = (ChangesProxy)changes;
         var applied = Channel.CreateUnbounded<(int Revision, bool Ready)>();
         var revision = 1;
-        var observation = SingBoxService.ObserveChangesAsync(changes, () => {
+        var generation = 1L;
+        var readGenerations = Channel.CreateUnbounded<long>();
+        var observation = SingBoxService.ObserveChangesAsync(changes, _ => {
             applied.Writer.TryWrite((Volatile.Read(ref revision), connection.WatchesReady));
-            return Task.CompletedTask;
-        }, null, NullLogger<SingBoxService>.Instance, TimeProvider.System, timeout.Token);
+            return Task.FromResult(true);
+        }, _ => {
+            var observed = Volatile.Read(ref generation);
+            readGenerations.Writer.TryWrite(observed);
+            return Task.FromResult(observed);
+        }, NullLogger<SingBoxService>.Instance, TimeProvider.System, timeout.Token);
         try {
             await connection.RuleSetIndex.AcknowledgementRequested.Task.WaitAsync(timeout.Token);
             // The index was changed before its first watch was acknowledged. Raven does not replay it.
@@ -38,9 +44,16 @@ public sealed class SingBoxServiceTests {
             connection.AcknowledgeWatches();
             Assert.Equal((4, true), await applied.Reader.ReadAsync(timeout.Token));
 
+            Assert.Equal(1L, await readGenerations.Reader.ReadAsync(timeout.Token));
+            Assert.Equal(1L, await readGenerations.Reader.ReadAsync(timeout.Token));
             Volatile.Write(ref revision, 5);
             connection.RuleSetIndex.Notify(new DocumentChange { Id = EntityRouterRuleSetIndex.DocumentId });
-            Assert.Equal((5, true), await applied.Reader.ReadAsync(timeout.Token));
+            Assert.Equal(1L, await readGenerations.Reader.ReadAsync(timeout.Token));
+
+            Volatile.Write(ref revision, 6);
+            Volatile.Write(ref generation, 2);
+            connection.RuleSetIndex.Notify(new DocumentChange { Id = EntityRouterRuleSetIndex.DocumentId });
+            Assert.Equal((6, true), await applied.Reader.ReadAsync(timeout.Token));
         }
         finally {
             await timeout.CancelAsync();
@@ -62,14 +75,14 @@ public sealed class SingBoxServiceTests {
 
         var clock = new ManualTimerProvider();
         var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var observation = SingBoxService.ObserveChangesAsync(changes, () => {
+        var observation = SingBoxService.ObserveChangesAsync(changes, _ => {
             applied.TrySetResult();
-            return Task.CompletedTask;
-        }, null, NullLogger<SingBoxService>.Instance, clock, timeout.Token);
+            return Task.FromResult(true);
+        }, _ => Task.FromResult(0L), NullLogger<SingBoxService>.Instance, clock, timeout.Token);
         try {
-            await clock.TimerCreated.Task.WaitAsync(timeout.Token);
+            var retry = await clock.Timers.ReadAsync(timeout.Token);
             Assert.False(applied.Task.IsCompleted);
-            clock.Tick();
+            retry.Tick();
             await applied.Task.WaitAsync(timeout.Token);
         }
         finally {
@@ -78,48 +91,64 @@ public sealed class SingBoxServiceTests {
         }
     }
 
-    [Fact]
-    public async Task Changes_does_not_retry_regeneration_failures_as_readiness_failures() {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var changes = DispatchProxy.Create<IDatabaseChanges, ChangesProxy>();
-        ((ChangesProxy)changes).AcknowledgeWatches();
-        var failure = new IOException("regeneration failure");
-        var observation = SingBoxService.ObserveChangesAsync(changes, () => Task.FromException(failure),
-            null, NullLogger<SingBoxService>.Instance, TimeProvider.System, timeout.Token);
-
-        Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => observation.WaitAsync(timeout.Token)));
-    }
-
-    [Fact]
-    public async Task Stale_rule_set_refresh_runs_periodically_without_waiting_for_changes_readiness() {
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Changes_retries_incomplete_regeneration_until_the_generation_is_applied(
+        bool throws, bool generationChanged) {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var changes = DispatchProxy.Create<IDatabaseChanges, ChangesProxy>();
         var connection = (ChangesProxy)changes;
+        connection.AcknowledgeWatches();
         var clock = new ManualTimerProvider();
-        var refreshed = Channel.CreateUnbounded<int>();
+        var applied = Channel.CreateUnbounded<long>();
+        var reads = Channel.CreateUnbounded<long>();
+        var generation = 1L;
         var attempts = 0;
-        var refreshFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var observation = SingBoxService.ObserveChangesAsync(changes, () => Task.CompletedTask, async ct => {
-            var attempt = Interlocked.Increment(ref attempts);
-            refreshed.Writer.TryWrite(attempt);
-            if (attempt == 1) {
-                await refreshFinished.Task.WaitAsync(ct);
-                throw new IOException("temporary rule-set source failure");
+        var notification = new DocumentChange { Id = EntityRouterRuleSetIndex.DocumentId };
+        var observation = SingBoxService.ObserveChangesAsync(changes, _ => {
+            if (++attempts is 2 or 3) {
+                if (throws) throw new IOException("temporary regeneration failure");
+                return Task.FromResult(false);
             }
+
+            applied.Writer.TryWrite(Volatile.Read(ref generation));
+            return Task.FromResult(true);
+        }, _ => {
+            var current = Volatile.Read(ref generation);
+            reads.Writer.TryWrite(current);
+            return Task.FromResult(current);
         }, NullLogger<SingBoxService>.Instance, clock, timeout.Token);
         try {
+            Assert.Equal(1L, await applied.Reader.ReadAsync(timeout.Token));
+            Assert.Equal(1L, await reads.Reader.ReadAsync(timeout.Token));
+            var retryGeneration = generationChanged ? 2L : 1L;
+            if (generationChanged) {
+                Volatile.Write(ref generation, retryGeneration);
+                connection.RuleSetIndex.Notify(notification);
+            }
+            else connection.Clients.Notify(new DocumentChange());
+
+            for (var i = 0; i < 2; i++) {
+                Assert.Equal(retryGeneration, await reads.Reader.ReadAsync(timeout.Token));
+                var retry = await clock.Timers.ReadAsync(timeout.Token);
+                Assert.Equal(TimeSpan.FromSeconds(1 << i), retry.DueTime);
+                Assert.False(applied.Reader.TryRead(out _));
+                retry.Tick();
+            }
+
+            Assert.Equal(retryGeneration, await applied.Reader.ReadAsync(timeout.Token));
+            Assert.Equal(retryGeneration, await reads.Reader.ReadAsync(timeout.Token));
+
+            connection.RuleSetIndex.Notify(notification);
+            Assert.Equal(retryGeneration, await reads.Reader.ReadAsync(timeout.Token));
+            // A watch acknowledgement after the metadata-only event proves that the loop consumed it.
+            connection.Disconnect();
+            connection.Reconnect();
             await connection.RuleSetIndex.AcknowledgementRequested.Task.WaitAsync(timeout.Token);
-            // The index watch is still pending, but scheduled TTL scans must continue.
-            Assert.Equal(TimeSpan.FromMinutes(15), clock.DueTime);
-            Assert.Equal(TimeSpan.FromMinutes(15), clock.Period);
-            clock.Tick();
-            Assert.Equal(1, await refreshed.Reader.ReadAsync(timeout.Token));
-            Assert.False(connection.WatchesReady);
-            // A failed scan must not stop future refreshes.
-            refreshFinished.SetResult();
-            clock.Tick();
-            Assert.Equal(2, await refreshed.Reader.ReadAsync(timeout.Token));
-            Assert.False(connection.WatchesReady);
+            Assert.False(applied.Reader.TryRead(out _));
         }
         finally {
             await timeout.CancelAsync();
@@ -127,18 +156,95 @@ public sealed class SingBoxServiceTests {
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Regeneration_backoff_is_capped_and_resets_on_new_changes_and_success(bool indexChange) {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var changes = DispatchProxy.Create<IDatabaseChanges, ChangesProxy>();
+        var connection = (ChangesProxy)changes;
+        connection.AcknowledgeWatches();
+        var requests = new SingBoxService.RegenerationRequests();
+        var clock = new ManualTimerProvider();
+        var applied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var generation = 1L;
+        var canApply = false;
+        var observation = SingBoxService.ObserveChangesAsync(changes, _ => {
+                if (!Volatile.Read(ref canApply)) return Task.FromResult(false);
+                applied.TrySetResult();
+                return Task.FromResult(true);
+            }, _ => Task.FromResult(Volatile.Read(ref generation)), NullLogger<SingBoxService>.Instance, clock,
+            timeout.Token,
+            requests);
+        try {
+            foreach (var seconds in new[] { 1, 2, 4, 8, 16, 30 })
+                (await ReadRetryAsync(seconds)).Tick();
+            await ReadRetryAsync(30);
+
+            // A fresh event interrupts the pending 30-second wait without ticking its timer.
+            if (indexChange) {
+                Interlocked.Increment(ref generation);
+                connection.RuleSetIndex.Notify(new DocumentChange { Id = EntityRouterRuleSetIndex.DocumentId });
+            }
+            else requests.RequestRegeneration();
+
+            var retry = await ReadRetryAsync(1);
+            Volatile.Write(ref canApply, true);
+            retry.Tick();
+            await applied.Task.WaitAsync(timeout.Token);
+
+            Volatile.Write(ref canApply, false);
+            requests.RequestRegeneration();
+            await ReadRetryAsync(1);
+        }
+        finally {
+            await timeout.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => observation);
+        }
+
+        async Task<ManualTimerProvider.ManualTimer> ReadRetryAsync(int seconds) {
+            var timer = await clock.Timers.ReadAsync(timeout.Token);
+            Assert.Equal(TimeSpan.FromSeconds(seconds), timer.DueTime);
+            return timer;
+        }
+    }
+
+    [Fact]
+    public async Task Changes_cancels_regeneration_when_observation_stops() {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var stopping = new CancellationTokenSource();
+        var changes = DispatchProxy.Create<IDatabaseChanges, ChangesProxy>();
+        ((ChangesProxy)changes).AcknowledgeWatches();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observation = SingBoxService.ObserveChangesAsync(changes, async ct => {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return true;
+        }, _ => Task.FromResult(0L), NullLogger<SingBoxService>.Instance, TimeProvider.System, stopping.Token);
+        try {
+            await started.Task.WaitAsync(timeout.Token);
+        }
+        finally {
+            await stopping.CancelAsync();
+        }
+
+        var cancelled =
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => observation.WaitAsync(timeout.Token));
+        Assert.Equal(stopping.Token, cancelled.CancellationToken);
+    }
+
     private class ChangesProxy : DispatchProxy {
-        private readonly Watch _clients = new();
         private readonly Watch _nodes = new();
         private readonly Watch _proxies = new();
         private bool _connected = true;
         private EventHandler? _connectionStatusChanged;
 
+        public Watch Clients { get; } = new();
         public Watch RuleSetIndex { get; } = new();
         public Task<IDatabaseChanges>? NextConnection { get; set; }
 
         private Watch[] Watches {
-            get => [_clients, _nodes, _proxies, RuleSetIndex];
+            get => [Clients, _nodes, _proxies, RuleSetIndex];
         }
 
         public bool WatchesReady {
@@ -163,7 +269,7 @@ public sealed class SingBoxServiceTests {
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) {
             return targetMethod?.Name switch {
                 "ForDocumentsInCollection" when targetMethod.GetGenericArguments()[0] == typeof(EntityClient) =>
-                    _clients,
+                    Clients,
                 "ForDocumentsInCollection" when targetMethod.GetGenericArguments()[0] == typeof(EntityClusterNode) =>
                     _nodes,
                 "ForDocumentsInCollection" when targetMethod.GetGenericArguments()[0] == typeof(EntityExternalProxy) =>
@@ -240,26 +346,23 @@ public sealed class SingBoxServiceTests {
     }
 
     private sealed class ManualTimerProvider : TimeProvider {
-        private TimerCallback _callback = null!;
-        private object? _state;
-        public TaskCompletionSource TimerCreated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public TimeSpan DueTime { get; private set; }
-        public TimeSpan Period { get; private set; }
+        private readonly Channel<ManualTimer> _timers = Channel.CreateUnbounded<ManualTimer>();
+
+        public ChannelReader<ManualTimer> Timers {
+            get => _timers.Reader;
+        }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) {
-            _callback = callback;
-            _state = state;
-            DueTime = dueTime;
-            Period = period;
-            TimerCreated.TrySetResult();
-            return new ManualTimer();
+            var timer = new ManualTimer(callback, state, dueTime);
+            _timers.Writer.TryWrite(timer);
+            return timer;
         }
 
-        public void Tick() {
-            _callback(_state);
-        }
+        public sealed class ManualTimer(TimerCallback callback, object? state, TimeSpan dueTime) : ITimer {
+            public TimeSpan DueTime {
+                get => dueTime;
+            }
 
-        private sealed class ManualTimer : ITimer {
             public bool Change(TimeSpan dueTime, TimeSpan period) {
                 throw new NotSupportedException();
             }
@@ -268,6 +371,10 @@ public sealed class SingBoxServiceTests {
 
             public ValueTask DisposeAsync() {
                 return ValueTask.CompletedTask;
+            }
+
+            public void Tick() {
+                callback(state);
             }
         }
     }

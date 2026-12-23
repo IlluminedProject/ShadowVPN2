@@ -215,23 +215,89 @@ public sealed class RouterRouteCompilerTests {
         compiledB.Final.Should().Be(RouterRouteCompiler.LocalTag);
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public void Skips_rule_when_all_referenced_destinations_are_unavailable(bool tcp, bool ports, bool invert) {
+        var (local, remote) = CreateNodes();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Local },
+            Rules = [
+                new RouterRule {
+                    Enabled = true, TargetsText = "# destinations\nruleset:missing\nGEOSITE:apple",
+                    Networks = tcp ? [RouterNetwork.Tcp] : [],
+                    DestinationPorts = ports ? [new RouterDestinationPortRange { From = 443, To = 443 }] : [],
+                    Invert = invert,
+                    Route = new RouterRoute { Kind = RouterRouteKind.Block }
+                },
+                new RouterRule {
+                    Enabled = true, Networks = [RouterNetwork.Udp],
+                    Route = new RouterRoute { Kind = RouterRouteKind.Block }
+                }
+            ]
+        };
+
+        var compiled = Compile(router, local, remote);
+
+        compiled.RuleSets.Should().BeEmpty();
+        var blockingRule = compiled.Rules.Should().ContainSingle(rule => rule.Outbound == RouterRouteCompiler.BlockTag)
+            .Which;
+        blockingRule.Network.Should().Equal("udp");
+        compiled.Final.Should().Be(RouterRouteCompiler.LocalTag);
+    }
+
     [Fact]
-    public void Missing_rule_set_fails_only_on_nodes_where_its_rule_applies() {
+    public void Keeps_literal_destination_and_filters_when_all_references_are_unavailable() {
         var (local, remote) = CreateNodes();
         var router = new RouterConfiguration {
             Enabled = true,
             Rules = [
                 new RouterRule {
-                    Enabled = true, TargetsText = "ruleset:custom-node-a", NodeScope = RouterRuleNodeScope.Include,
-                    NodeIds = [local.NodeId], Route = new RouterRoute { Kind = RouterRouteKind.Local }
+                    Enabled = true, TargetsText = "ruleset:missing\n203.0.113.4",
+                    Networks = [RouterNetwork.Tcp],
+                    DestinationPorts = [new RouterDestinationPortRange { From = 443, To = 443 }],
+                    Invert = true,
+                    Route = new RouterRoute { Kind = RouterRouteKind.Block }
                 }
             ]
         };
 
-        var compileA = () => Compile(router, local, remote);
-        var compileB = () => Compile(router, remote, local);
-        compileA.Should().Throw<InvalidOperationException>().WithMessage("*line 1*custom-node-a*");
-        compileB().RuleSets.Should().BeEmpty();
+        var compiled = Compile(router, local, remote);
+
+        compiled.RuleSets.Should().BeEmpty();
+        var rule = compiled.Rules.Should().ContainSingle(rule => rule.Outbound == RouterRouteCompiler.BlockTag).Which;
+        rule.IpCidr.Should().Equal("203.0.113.4/32");
+        rule.RuleSet.Should().BeNull();
+        rule.Network.Should().Equal("tcp");
+        rule.PortRange.Should().Equal("443:443");
+        rule.Invert.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Keeps_materialized_rule_set_destination_when_other_references_are_unavailable() {
+        var (local, remote) = CreateNodes();
+        var router = new RouterConfiguration {
+            Enabled = true,
+            Rules = [
+                new RouterRule {
+                    Enabled = true, TargetsText = "ruleset:missing\nGEOSITE:APPLE",
+                    Route = new RouterRoute { Kind = RouterRouteKind.Block }
+                }
+            ]
+        };
+
+        var compiled = Compile(router, local, remote, ruleSets: [
+            new RouterRuntimeRuleSet("geosite:apple", RouterRuleSetFormat.Binary, "apple.srs")
+        ]);
+
+        var expectedTag = RouterRuleSetRuntimeTag.FromCanonical("geosite:apple");
+        compiled.RuleSets.Select(set => set.Tag).Should().Equal(expectedTag);
+        var rule = compiled.Rules.Should().ContainSingle(rule => rule.Outbound == RouterRouteCompiler.BlockTag).Which;
+        rule.RuleSet.Should().Equal(expectedTag);
     }
 
     [Fact]
@@ -243,7 +309,7 @@ public sealed class RouterRouteCompilerTests {
                 new RouterRule {
                     Enabled = true,
                     TargetsText =
-                        "ruleset:custom-low\n# local literals\nfull:a.test\nb.test\n203.0.113.4\nGEOSITE:APPLE@cn",
+                        "ruleset:custom-low\n# local literals\nfull:a.test\nb.test\n203.0.113.4\nruleset:missing\nGEOSITE:APPLE@cn",
                     Networks = [RouterNetwork.Tcp],
                     Protocols = ["tls", "ssh", "openvpn", "sip"],
                     DestinationPorts = [new RouterDestinationPortRange { From = 443, To = 443 }],

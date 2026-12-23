@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageVersion Include="AwesomeAssertions" Version="9.6.0"/>
+    <PackageVersion Include="bunit" Version="2.15.2"/>
     <PackageVersion Include="Blazilla" Version="3.0.1"/>
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0"/>
     <PackageVersion Include="Certes" Version="4.1.0"/>

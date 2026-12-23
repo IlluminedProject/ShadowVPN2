@@ -1,3 +1,7 @@
+.rule-set-error-details {
+    white-space: pre-wrap;
+}
+
 #router-source-options {
     width: max-content;
 }

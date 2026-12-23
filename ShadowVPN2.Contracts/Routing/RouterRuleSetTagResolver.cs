@@ -36,7 +36,8 @@ public static class RouterRuleSetTagResolver {
     }
 
     public static IReadOnlyDictionary<string, RouterRuleSetResolvedTag> ResolveRequired(
-        IReadOnlyList<RouterRuleSetResolvedTag> entries, IEnumerable<RouterRuleSetReference> references) {
+        IReadOnlyList<RouterRuleSetResolvedTag> entries, IEnumerable<RouterRuleSetReference> references,
+        bool skipUnavailable = false) {
         var winners = GetWinners(entries);
         var required = new Dictionary<string, RouterRuleSetResolvedTag>(StringComparer.OrdinalIgnoreCase);
         foreach (var reference in references) {
@@ -44,8 +45,11 @@ public static class RouterRuleSetTagResolver {
             var attributeStart = tag.IndexOf('@');
             var baseTag = attributeStart < 0 ? tag : tag[..attributeStart];
             var winner = winners.GetValueOrDefault(baseTag);
-            if (!TryResolveTag(tag, baseTag, attributeStart, winner, out var canonicalTag, out var error))
+            if (!TryResolveTag(tag, baseTag, attributeStart, winner, out var canonicalTag, out var error)) {
+                if (skipUnavailable) continue;
                 throw new InvalidOperationException($"Line {reference.LineNumber}: {error}");
+            }
+
             required.TryAdd(canonicalTag, winner);
         }
 

@@ -240,6 +240,7 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
         public RouterSettingsResponse Settings { get; set; } = default!;
         public RouterRuleSetIndexResponse? Index { get; set; }
         public List<RouterSettingsDto> Saves { get; } = [];
+        public List<RouterRuleSetRefreshRequest> Refreshes { get; } = [];
 
         protected override object Invoke(MethodInfo? targetMethod, object?[]? args) {
             return targetMethod?.Name switch {
@@ -249,15 +250,35 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
                     ? Task.FromResult(index)
                     : Task.FromException<RouterRuleSetIndexResponse>(
                         new ApplicationServiceException(HttpStatusCode.ServiceUnavailable)),
+                nameof(IRouterApplicationService.SubscribeRuleSetIndexAsync) => SubscribeAsync(
+                    (Func<RouterRuleSetIndexResponse, Task>)args![0]!),
                 nameof(IRouterApplicationService.SaveSettingsAsync) => Save((RouterSettingsRequest)args![0]!),
+                nameof(IRouterApplicationService.RefreshRuleSetsAsync) => Refresh(
+                    (RouterRuleSetRefreshRequest)args![0]!),
                 _ => throw new NotSupportedException(targetMethod?.Name)
             };
+        }
+
+        private async Task<IAsyncDisposable> SubscribeAsync(Func<RouterRuleSetIndexResponse, Task> update) {
+            await update(Index ?? throw new ApplicationServiceException(HttpStatusCode.ServiceUnavailable));
+            return new Subscription();
+        }
+
+        private Task<RouterRuleSetRefreshResponse> Refresh(RouterRuleSetRefreshRequest request) {
+            Refreshes.Add(request);
+            return Task.FromResult(new RouterRuleSetRefreshResponse { Queued = true, QueuedSources = 1 });
         }
 
         private Task Save(RouterSettingsRequest request) {
             Saves.Add(
                 JsonSerializer.Deserialize<RouterSettingsDto>(JsonSerializer.SerializeToUtf8Bytes(request.Router))!);
             return Task.CompletedTask;
+        }
+
+        private sealed class Subscription : IAsyncDisposable {
+            public ValueTask DisposeAsync() {
+                return ValueTask.CompletedTask;
+            }
         }
     }
 }

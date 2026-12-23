@@ -1,15 +1,18 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Reflection;
 using System.Security.Cryptography;
 using AwesomeAssertions;
-using FluentValidation;
 using Microsoft.Extensions.Logging.Abstractions;
+using Raven.Client.Documents;
+using Raven.Client.Documents.Session;
 using Raven.Client.Exceptions;
 using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Data;
 using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Routing;
-using ShadowVPN2.Exceptions;
 using Xunit;
 
 namespace ShadowVPN2.Tests;
@@ -29,30 +32,36 @@ public sealed class RouterRuleSetSynchronizerTests {
             await File.WriteAllBytesAsync(compiledPath, bytes);
             var first = Artifact("geosite:one", Guid.NewGuid());
             var second = Artifact("geosite:two", Guid.NewGuid());
-            var index = new EntityRouterRuleSetIndex { Artifacts = [first, second] };
-            await store.SaveAsync(await store.LoadSnapshotAsync(default), index,
+            var snapshot = await RouterRuleSetStore.LoadSnapshotAsync(documentStore, default);
+            snapshot.Index.Artifacts = [first, second];
+            var staged = await RouterRuleSetStore.StageAsync(documentStore,
                 new Dictionary<string, string> { [hash] = compiledPath }, default);
+            Assert.Empty((await store.LoadAsync(default)).Artifacts);
+            await RouterRuleSetStore.SaveAsync(documentStore, snapshot, staged, [], default);
             File.Delete(compiledPath);
 
             var cache = Path.Combine(root.FullName, "other-node");
             var indexOnOtherNode = await store.LoadAsync(default);
             indexOnOtherNode.Artifacts.Select(artifact => artifact.Tag).Should().Equal(first.Tag, second.Tag);
-            var materialized = await store.MaterializeAsync(indexOnOtherNode.Artifacts[0], cache, default);
+            var materialized = await store.MaterializeAsync(indexOnOtherNode.Artifacts[0], cache, default,
+                indexOnOtherNode.BlobIds[hash]);
             (await File.ReadAllBytesAsync(materialized)).Should().Equal(bytes);
             materialized.Should().Be(Path.Combine(cache, hash + ".srs"));
             await File.WriteAllBytesAsync(materialized, new byte[bytes.Length]);
-            (await store.MaterializeAsync(indexOnOtherNode.Artifacts[1], cache, default)).Should().Be(materialized);
+            (await store.MaterializeAsync(indexOnOtherNode.Artifacts[1], cache, default,
+                indexOnOtherNode.BlobIds[hash])).Should().Be(materialized);
             (await File.ReadAllBytesAsync(materialized)).Should().Equal(bytes);
 
-            index.Artifacts = [second];
-            await store.SaveAsync(await store.LoadSnapshotAsync(default), index, new Dictionary<string, string>(),
-                default);
+            snapshot = await RouterRuleSetStore.LoadSnapshotAsync(documentStore, default);
+            snapshot.Index.Artifacts = [second];
+            await RouterRuleSetStore.SaveAsync(documentStore, snapshot, null, [hash], default);
             File.Delete(materialized);
-            (await File.ReadAllBytesAsync(await store.MaterializeAsync(second, cache, default))).Should().Equal(bytes);
+            (await File.ReadAllBytesAsync(await store.MaterializeAsync(second, cache, default,
+                snapshot.Index.BlobIds[hash]))).Should().Equal(bytes);
 
-            index.Artifacts = [];
-            await store.SaveAsync(await store.LoadSnapshotAsync(default), index, new Dictionary<string, string>(),
-                default);
+            snapshot = await RouterRuleSetStore.LoadSnapshotAsync(documentStore, default);
+            snapshot.Index.Artifacts = [];
+            await RouterRuleSetStore.SaveAsync(documentStore, snapshot, null, [hash], default);
             using var session = documentStore.OpenAsyncSession();
             var blobs = await session.Advanced.LoadStartingWithAsync<EntityRouterRuleSetBlob>(
                 EntityRouterRuleSetBlob.DocumentPrefix);
@@ -75,308 +84,288 @@ public sealed class RouterRuleSetSynchronizerTests {
     }
 
     [RavenServerFact]
-    public async Task Refresh_indexes_unused_inline_sources_and_compiles_only_referenced_tags() {
+    public async Task Startup_indexes_default_catalogs_with_router_disabled() {
         await using var fixture = new RavenServerFixture();
         await fixture.InitializeAsync();
         using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        var cli = new RecordingRuleSetCli();
-        var synchronizer = new RouterRuleSetSynchronizer(store, new RouterRuleSetSourcePreparer(null!, cli),
-            NullLogger<RouterRuleSetSynchronizer>.Instance);
-        var root = Directory.CreateTempSubdirectory("router-rulesets-test-");
-        try {
-            var used = new RouterRuleSetSource {
-                Name = "Used", Kind = RouterRuleSetSourceKind.Inline, TagName = "used", InlineContent = "good.example"
-            };
-            var unused = new RouterRuleSetSource {
-                Name = "Unused", Kind = RouterRuleSetSourceKind.Inline, TagName = "unused",
-                InlineContent = "other.example"
-            };
-            RouterRuleSetSource[] sources = [used, unused];
-            var references = RouterRuleTargetParser.Parse("ruleset:used").RuleSetReferences;
-            await synchronizer.SynchronizeAsync(sources, root.FullName, references, true);
+        using var root = new TemporaryRuleSetDirectory();
+        using var handler = new CatalogHandler();
+        var synchronizer = Synchronizer(documentStore, new RecordingRuleSetCli(), handler);
 
-            var index = await synchronizer.GetRuleSetIndexAsync();
-            index.Sources.SelectMany(source => source.Tags).Select(tag => tag.Tag).Should().Equal("used", "unused");
-            index.Artifacts.Select(artifact => artifact.Tag).Should().Equal("used");
-            cli.CompiledSources.Should().ContainSingle().Which.Should().Contain("good.example");
-            await synchronizer.SynchronizeAsync(sources, root.FullName, references);
-            cli.CompiledSources.Should().ContainSingle();
+        await synchronizer.ReconcileAsync(Guid.NewGuid(), root.Path, default);
 
-            var materialized = await synchronizer.MaterializeAsync(sources, root.FullName, references, default);
-            materialized.Select(ruleSet => ruleSet.Tag).Should().Equal("used");
-        }
-        finally {
-            root.Delete(true);
-        }
+        var index = await synchronizer.GetRuleSetIndexAsync();
+        Assert.Equal(2, index.Sources.Count);
+        Assert.All(index.Sources, status => Assert.Equal(RouterRuleSetSourceSyncState.Synced, status.State));
+        Assert.Equal(["geoip:test", "geosite:test"], index.Sources.SelectMany(status => status.Tags)
+            .Select(tag => tag.Tag).Order().ToArray());
+        Assert.Empty(index.Artifacts);
     }
 
     [RavenServerFact]
-    public async Task Publish_rejects_stale_configuration_and_index_snapshots() {
+    public async Task Idle_reconcile_uses_the_local_snapshot_until_cleanup_is_needed() {
         await using var fixture = new RavenServerFixture();
         await fixture.InitializeAsync();
         using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        var paths = new Dictionary<string, string>();
-        var staleConfiguration = await store.LoadSnapshotAsync(default);
+        using var root = new TemporaryRuleSetDirectory();
+        var source = Inline("used");
+        var (node, _) = await SeedAsync(documentStore, [source], "ruleset:used");
+        var observedStore = DispatchProxy.Create<IDocumentStore, TopologyObservingStore>();
+        var observer = (TopologyObservingStore)observedStore;
+        observer.Store = documentStore;
+        var synchronizer = Synchronizer(observedStore, new RecordingRuleSetCli());
+        await synchronizer.ReconcileAsync(node, root.Path, default);
+
+        var synchronizedAt = DateTimeOffset.UtcNow.AddHours(-24).AddMinutes(5);
+        using (var session = documentStore.OpenAsyncSession(new SessionOptions
+                   { TransactionMode = TransactionMode.ClusterWide })) {
+            var index = await session.LoadAsync<EntityRouterRuleSetIndex>(EntityRouterRuleSetIndex.DocumentId);
+            index.Sources = [Assert.Single(index.Sources) with { LastSyncedAt = synchronizedAt }];
+            await session.SaveChangesAsync();
+        }
+
+        var lookups = observer.TopologyLookups;
+
+        Assert.Equal(synchronizedAt.AddHours(24), await synchronizer.ReconcileAsync(node, root.Path, default));
+        Assert.Equal(lookups, observer.TopologyLookups);
+
+        using (var session = documentStore.OpenAsyncSession(new SessionOptions
+                   { TransactionMode = TransactionMode.ClusterWide })) {
+            var config =
+                await session.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
+            Assert.Single(config.Router.RuleSetSources).Enabled = false;
+            await session.SaveChangesAsync();
+        }
+
+        await synchronizer.ReconcileAsync(node, root.Path, default);
+
+        Assert.Empty((await synchronizer.GetRuleSetIndexAsync()).Sources);
+    }
+
+    [RavenServerFact]
+    public async Task Failed_source_is_released_for_another_online_node() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var documentStore = await fixture.CreateStoreAsync();
+        using var root = new TemporaryRuleSetDirectory();
+        var source = Inline("used");
+        var (a, b) = await SeedAsync(documentStore, [source], "ruleset:used", true);
+        var first = Synchronizer(documentStore, new RecordingRuleSetCli { Failure = Failure("compile A") });
+        var second = Synchronizer(documentStore, new RecordingRuleSetCli());
+
+        await first.ReconcileAsync(a, root.Path, default);
+        var index = await first.GetRuleSetIndexAsync();
+        var pending = Assert.Single(index.Sources);
+        Assert.Equal(RouterRuleSetSourceSyncState.Pending, pending.State);
+        var nodeError = Assert.Single(pending.NodeErrors);
+        Assert.Equal(a, nodeError.NodeId);
+        Assert.Contains("InvalidDataException: compile A", nodeError.ErrorDetails);
+        Assert.Contains("IOException: disk detail", nodeError.ErrorDetails);
+        Assert.DoesNotContain("sensitive-value", nodeError.ErrorDetails);
+        Assert.Empty((await new RouterRuleSetStore(documentStore).LoadAsync(default)).Leases);
+
+        await second.ReconcileAsync(b, root.Path, default);
+        var published = await second.GetRuleSetIndexAsync();
+        var synced = Assert.Single(published.Sources);
+        Assert.Equal(RouterRuleSetSourceSyncState.Synced, synced.State);
+        Assert.Equal(b, synced.LastSucceededNodeId);
+        Assert.Empty(synced.NodeErrors);
+        Assert.Equal("used", Assert.Single(published.Artifacts).Tag);
+        Assert.Single(await second.MaterializeAsync([source], root.Path, References("ruleset:used"), default));
+    }
+
+    [RavenServerFact]
+    public async Task Exhausting_online_nodes_backs_off_and_retains_the_cached_artifact() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var documentStore = await fixture.CreateStoreAsync();
+        using var root = new TemporaryRuleSetDirectory();
+        var source = Inline("used");
+        var (a, b) = await SeedAsync(documentStore, [source], "ruleset:used", true);
+        var cli = new RecordingRuleSetCli();
+        var first = Synchronizer(documentStore, cli);
+        var second = Synchronizer(documentStore, new RecordingRuleSetCli { Failure = Failure("compile B") });
+        await first.ReconcileAsync(a, root.Path, default);
+        var cachedIndex = await first.GetRuleSetIndexAsync();
+        var cached = Assert.Single(cachedIndex.Artifacts);
+        var queued = await first.QueueRefreshAsync(new RouterRuleSetRefreshRequest { SourceId = source.Id }, default);
+        Assert.True(queued.Queued);
+        Assert.Equal(1, queued.QueuedSources);
+        Assert.Single(cli.CompiledSources);
+
+        cli.Failure = Failure("compile A");
+        await first.ReconcileAsync(a, root.Path, default);
+        await second.ReconcileAsync(b, root.Path, default);
+        var failedIndex = await first.GetRuleSetIndexAsync();
+        var failed = Assert.Single(failedIndex.Sources);
+        Assert.Equal(RouterRuleSetSourceSyncState.Failed, failed.State);
+        Assert.Contains("compile B", failed.Error);
+        Assert.Contains("A: InvalidDataException: compile A", failed.ErrorDetails);
+        Assert.Contains("B: InvalidDataException: compile B", failed.ErrorDetails);
+        Assert.Equal([a, b], failed.NodeErrors.Select(item => item.NodeId));
+        Assert.InRange(failed.NextRetryAt!.Value - DateTimeOffset.UtcNow, TimeSpan.FromMinutes(14),
+            TimeSpan.FromMinutes(15));
+        Assert.Equal(cached.Sha256, Assert.Single(failedIndex.Artifacts).Sha256);
+        Assert.Equal("used", Assert.Single(failed.Tags).Tag);
+        Assert.Single(await first.MaterializeAsync([source], root.Path, References("ruleset:used"), default));
+        await first.ReconcileAsync(a, root.Path, default);
+        Assert.Equal(2, cli.CompiledSources.Count);
+        Assert.True((await first.QueueRefreshAsync(new RouterRuleSetRefreshRequest { FailedOnly = true }, default))
+            .Queued);
+        var pending = Assert.Single((await first.GetRuleSetIndexAsync()).Sources);
+        Assert.Equal(RouterRuleSetSourceSyncState.Pending, pending.State);
+        Assert.Empty(pending.NodeErrors);
+        Assert.Null(pending.NextRetryAt);
+    }
+
+    [RavenServerFact]
+    public async Task Concurrent_source_commits_merge_statuses_and_attachments() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var documentStore = await fixture.CreateStoreAsync();
+        using var root = new TemporaryRuleSetDirectory();
+        var sources = new[] { Inline("one"), Inline("two") };
+        const string targets = "ruleset:one\nruleset:two";
+        var (a, _) = await SeedAsync(documentStore, sources, targets);
+        var bothCompiling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = 0;
+        var cli = new RecordingRuleSetCli {
+            BeforeCompile = async () => {
+                if (Interlocked.Increment(ref started) == 2) bothCompiling.TrySetResult();
+                await bothCompiling.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        };
+        var synchronizer = Synchronizer(documentStore, cli);
+
+        await synchronizer.ReconcileAsync(a, root.Path, default);
+
+        var index = await synchronizer.GetRuleSetIndexAsync();
+        Assert.Equal(2, index.Sources.Count);
+        Assert.All(index.Sources, status => Assert.Equal(RouterRuleSetSourceSyncState.Synced, status.State));
+        Assert.Equal(["one", "two"], index.Artifacts.Select(item => item.Tag).Order().ToArray());
+        Assert.Equal(2, (await synchronizer.MaterializeAsync(sources, root.Path, References(targets), default)).Count);
+    }
+
+    [RavenServerFact]
+    public async Task Missing_tags_and_unavailable_attachments_do_not_discard_other_artifacts() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var documentStore = await fixture.CreateStoreAsync();
+        using var root = new TemporaryRuleSetDirectory();
+        var sources = new[] { Inline("one"), Inline("two") };
+        const string targets = "ruleset:one\nruleset:two\nruleset:missing\nruleset:two@invalid";
+        var (a, _) = await SeedAsync(documentStore, sources, targets);
+        var synchronizer = Synchronizer(documentStore, new RecordingRuleSetCli());
+        await synchronizer.ReconcileAsync(a, root.Path, default);
+        var index = await new RouterRuleSetStore(documentStore).LoadAsync(default);
+        var artifact = index.Artifacts.Single(item => item.Tag == "one");
         using (var session = documentStore.OpenAsyncSession()) {
-            var configuration = new EntityGlobalConfiguration();
-            await session.StoreAsync(configuration, configuration.Id);
+            session.Advanced.Attachments.Delete(index.BlobIds[artifact.Sha256], "data");
             await session.SaveChangesAsync();
         }
 
-        await Assert.ThrowsAsync<ConcurrencyException>(() =>
-            store.SaveAsync(staleConfiguration, new EntityRouterRuleSetIndex(), paths, default));
-        var staleIndex = await store.LoadSnapshotAsync(default);
-        await store.SaveAsync(staleIndex, new EntityRouterRuleSetIndex {
-            Sources = [new RouterRuleSetSourceStatus { SourceName = "winner" }]
-        }, paths, default);
-        await Assert.ThrowsAsync<ConcurrencyException>(() =>
-            store.SaveAsync(staleIndex, new EntityRouterRuleSetIndex(), paths, default));
-        (await store.LoadAsync(default)).Sources.Should().ContainSingle().Which.SourceName.Should().Be("winner");
+        var unavailable = 0;
+        var orphan = Path.Combine(root.Path, new string('a', 64) + ".srs");
+        await File.WriteAllTextAsync(orphan, "old artifact");
+        File.SetLastWriteTimeUtc(orphan, DateTime.UtcNow.AddDays(-2));
+        var materialized = await synchronizer.MaterializeAsync(sources, root.Path, References(targets), default,
+            () => unavailable++);
+
+        Assert.Equal("two", Assert.Single(materialized).Tag);
+        Assert.Equal(1, unavailable);
+        Assert.False(File.Exists(orphan));
     }
 
     [RavenServerFact]
-    public async Task Refresh_retries_with_the_configuration_committed_during_compilation() {
+    public async Task Index_compare_and_swap_rejects_a_stale_snapshot() {
         await using var fixture = new RavenServerFixture();
         await fixture.InitializeAsync();
         using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        var cli = new RecordingRuleSetCli();
-        var synchronizer = new RouterRuleSetSynchronizer(store, new RouterRuleSetSourcePreparer(null!, cli),
-            NullLogger<RouterRuleSetSynchronizer>.Instance);
-        using var directory = new TemporaryRuleSetDirectory();
-        var source = new RouterRuleSetSource {
-            Name = "Old", Kind = RouterRuleSetSourceKind.Inline, TagName = "old", InlineContent = "old.example"
-        };
-        var snapshot = await store.LoadSnapshotAsync(default);
-        snapshot.Configuration.Router.Enabled = true;
-        snapshot.Configuration.Router.RuleSetSources = [source];
-        snapshot.Configuration.Router.Rules = [new RouterRule { Enabled = true, TargetsText = "ruleset:old" }];
-        await store.SaveAsync(snapshot, snapshot.Index, new Dictionary<string, string>(), default);
-        cli.BeforeCompile = async () => {
-            cli.BeforeCompile = null;
-            using var session = documentStore.OpenAsyncSession();
-            var configuration = await session.LoadAsync<EntityGlobalConfiguration>(snapshot.Configuration.Id);
-            configuration.Router.RuleSetSources = [
-                new RouterRuleSetSource {
-                    Name = "New", Kind = RouterRuleSetSourceKind.Inline, TagName = "new", InlineContent = "new.example"
-                }
-            ];
-            configuration.Router.Rules[0].TargetsText = "ruleset:new";
+        var snapshot = await RouterRuleSetStore.LoadSnapshotAsync(documentStore, default);
+        var stale = await RouterRuleSetStore.LoadSnapshotAsync(documentStore, default);
+        snapshot.Index.RefreshGeneration = 1;
+        await RouterRuleSetStore.SaveAsync(documentStore, snapshot, null, [], default);
+        await Assert.ThrowsAsync<ConcurrencyException>(() =>
+            RouterRuleSetStore.SaveAsync(documentStore, stale, null, [], default));
+    }
+
+    [RavenServerFact]
+    public async Task Pruning_rejects_a_configuration_that_reenabled_the_source_after_the_snapshot() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var documentStore = await fixture.CreateStoreAsync();
+        using var root = new TemporaryRuleSetDirectory();
+        var source = Inline("used");
+        var (node, _) = await SeedAsync(documentStore, [source], "ruleset:used");
+        var synchronizer = Synchronizer(documentStore, new RecordingRuleSetCli());
+        await synchronizer.ReconcileAsync(node, root.Path, default);
+        await SetEnabledAsync(false);
+        var stale = await RouterRuleSetStore.LoadSnapshotAsync(documentStore, default);
+        var artifact = Assert.Single(stale.Index.Artifacts);
+        stale.Index.Artifacts = [];
+        stale.Index.ContentGeneration++;
+        await SetEnabledAsync(true);
+
+        await Assert.ThrowsAsync<ConcurrencyException>(() => RouterRuleSetStore.SaveAsync(documentStore, stale,
+            null, [artifact.Sha256], default, true));
+        Assert.Single(await synchronizer.MaterializeAsync([source], root.Path, References("ruleset:used"), default));
+
+        async Task SetEnabledAsync(bool value) {
+            using var session = documentStore.OpenAsyncSession(new SessionOptions {
+                TransactionMode = TransactionMode.ClusterWide
+            });
+            var config =
+                await session.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
+            Assert.Single(config.Router.RuleSetSources).Enabled = value;
             await session.SaveChangesAsync();
-        };
-
-        await synchronizer.SynchronizeConfigurationAsync(directory.Path, true, false, default);
-        var published = await store.LoadAsync(default);
-        published.Artifacts.Should().ContainSingle().Which.Tag.Should().Be("new");
-        cli.CompiledSources.Should().HaveCount(2);
-        using var read = documentStore.OpenAsyncSession();
-        (await read.Advanced.LoadStartingWithAsync<EntityRouterRuleSetBlob>(EntityRouterRuleSetBlob.DocumentPrefix))
-            .Should().ContainSingle().Which.Id.Should().EndWith(published.Artifacts[0].Sha256);
+        }
     }
 
-    [RavenServerFact]
-    public async Task Age_refresh_rebuilds_required_payload_and_leaves_a_fresh_index_unchanged() {
-        await using var fixture = new RavenServerFixture();
-        await fixture.InitializeAsync();
-        using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        var cli = new RecordingRuleSetCli();
-        var synchronizer = new RouterRuleSetSynchronizer(store, new RouterRuleSetSourcePreparer(null!, cli),
+    private static RouterRuleSetSynchronizer Synchronizer(IDocumentStore documentStore, RecordingRuleSetCli cli,
+        HttpMessageHandler? handler = null) {
+        return new RouterRuleSetSynchronizer(new RouterRuleSetStore(documentStore),
+            new RouterRuleSetSourcePreparer(handler is null ? null! : new TestHttpClientFactory(handler), cli),
             NullLogger<RouterRuleSetSynchronizer>.Instance);
-        var source = new RouterRuleSetSource {
-            Name = "Inline", Kind = RouterRuleSetSourceKind.Inline, TagName = "used", InlineContent = "test.example"
-        };
-        using var directory = new TemporaryRuleSetDirectory();
-        const string targets = "ruleset:used";
-        await synchronizer.SynchronizeAsync([source], directory.Path,
-            RouterRuleTargetParser.Parse(targets).RuleSetReferences, true);
-        var snapshot = await store.LoadSnapshotAsync(default);
-        var first = snapshot.Index.Artifacts.Single();
-        var previous = snapshot.Index.Sources.Single();
-        snapshot.Index.Sources = [
-            new RouterRuleSetSourceStatus {
-                SourceId = previous.SourceId, SourceName = previous.SourceName, Tags = previous.Tags,
-                Fingerprint = previous.Fingerprint, LastSyncedAt = DateTimeOffset.UtcNow.AddHours(-25)
-            }
-        ];
-        snapshot.Configuration.Router.Enabled = true;
-        snapshot.Configuration.Router.RuleSetSources = [source];
-        snapshot.Configuration.Router.Rules = [new RouterRule { TargetsText = targets, Enabled = true }];
-        await store.SaveAsync(snapshot, snapshot.Index, new Dictionary<string, string>(), default);
-        cli.OutputSuffix = "changed";
-
-        (await synchronizer.SynchronizeConfigurationAsync(directory.Path, false, true, default)).Refreshed.Should()
-            .Be(1);
-        var refreshed = await store.LoadSnapshotAsync(default);
-        refreshed.Index.Artifacts.Should().ContainSingle().Which.Sha256.Should().NotBe(first.Sha256);
-        (await synchronizer.SynchronizeConfigurationAsync(directory.Path, false, true, default)).Refreshed.Should()
-            .Be(0);
-        (await store.LoadSnapshotAsync(default)).IndexChangeVector.Should().Be(refreshed.IndexChangeVector);
-        cli.CompiledSources.Should().HaveCount(2);
     }
 
-    [RavenServerFact]
-    public async Task Saving_a_new_reference_to_a_removed_catalog_tag_returns_a_bad_request() {
-        await using var fixture = new RavenServerFixture();
-        await fixture.InitializeAsync();
-        using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        using var handler = new RedirectMessageHandler(new HttpResponseMessage(HttpStatusCode.OK) {
-            Content = new StringContent("""{"tree":[{"path":"present.srs","type":"blob"}]}""")
-        });
-        var synchronizer = new RouterRuleSetSynchronizer(store,
-            new RouterRuleSetSourcePreparer(new TestHttpClientFactory(handler), new RecordingRuleSetCli()),
-            NullLogger<RouterRuleSetSynchronizer>.Instance);
-        var settings = new RouterSettingsService(null!, new RouterSettingsValidator(), synchronizer);
-        var source = new RouterRuleSetSource {
-            Name = "Catalog", Kind = RouterRuleSetSourceKind.Url, Format = RouterRuleSetSourceFormat.GitHubSrsCatalog,
-            Url = "https://github.com/example/catalog", TagPrefix = "catalog"
+    private static RouterRuleSetSource Inline(string tag) {
+        return new RouterRuleSetSource {
+            Name = tag, Kind = RouterRuleSetSourceKind.Inline, TagName = tag, InlineContent = $"{tag}.test"
         };
-        var snapshot = await store.LoadSnapshotAsync(default);
-        await store.SaveAsync(snapshot, new EntityRouterRuleSetIndex {
-            Sources = [
-                new RouterRuleSetSourceStatus {
-                    SourceId = source.Id, SourceName = source.GetDisplayName(), LastSyncedAt = DateTimeOffset.UtcNow,
-                    Fingerprint = RouterRuleSetSourceFingerprint.Compute(source),
-                    Tags = [new RouterRuleSetTag { Tag = "catalog:removed" }]
-                }
-            ]
-        }, new Dictionary<string, string>(), default);
-
-        var error = await Assert.ThrowsAsync<AppException>(() => settings.UpdateAsync(new RouterSettingsRequest {
-            Router = new RouterSettingsDto {
-                Enabled = true, RuleSetSources = [source], Rules = [
-                    new RouterRule {
-                        Enabled = true, Name = "New reference", TargetsText = "ruleset:catalog:removed"
-                    }
-                ]
-            }
-        }));
-        error.StatusCode.Should().Be(400);
-        error.Message.Should().Contain("catalog:removed");
-        handler.Requests.Should().ContainSingle();
     }
 
-    [RavenServerFact]
-    public async Task Saving_sources_without_rules_indexes_new_and_edited_urls_only_when_enabled() {
-        await using var fixture = new RavenServerFixture();
-        await fixture.InitializeAsync();
-        using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        using var handler = new RedirectMessageHandler(
-            new HttpResponseMessage(HttpStatusCode.OK)
-                { Content = new StringContent("""{"tree":[{"path":"first.srs","type":"blob"}]}""") },
-            new HttpResponseMessage(HttpStatusCode.OK)
-                { Content = new StringContent("""{"tree":[{"path":"second.srs","type":"blob"}]}""") },
-            new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
-        var synchronizer = new RouterRuleSetSynchronizer(store,
-            new RouterRuleSetSourcePreparer(new TestHttpClientFactory(handler), new RecordingRuleSetCli()),
-            NullLogger<RouterRuleSetSynchronizer>.Instance);
-        var settings = new RouterSettingsService(null!, new RouterSettingsValidator(), synchronizer);
-        var source = new RouterRuleSetSource {
-            Name = "Catalog", Format = RouterRuleSetSourceFormat.GitHubSrsCatalog,
-            Url = "https://github.com/example/first", TagPrefix = "catalog"
-        };
-        var request = new RouterSettingsRequest { Router = new RouterSettingsDto { RuleSetSources = [source] } };
-
-        await settings.UpdateAsync(request);
-        Assert.Empty(handler.Requests);
-
-        request.Router.Enabled = true;
-        await settings.UpdateAsync(request);
-        var first = Assert.Single((await settings.GetRuleSetIndexAsync()).Sources);
-        Assert.Equal("catalog:first", Assert.Single(first.Tags).Tag);
-        Assert.NotNull(first.LastSyncedAt);
-
-        source.Url = "https://github.com/example/second";
-        await settings.UpdateAsync(request);
-        var second = Assert.Single((await settings.GetRuleSetIndexAsync()).Sources);
-        Assert.Equal("catalog:second", Assert.Single(second.Tags).Tag);
-        Assert.NotEqual(first.Fingerprint, second.Fingerprint);
-
-        source.Url = "https://github.com/example/unavailable";
-        await settings.UpdateAsync(request);
-        var saved = await store.LoadSnapshotAsync(default);
-        Assert.Empty(saved.Index.Artifacts);
-        Assert.Equal(source.Url, Assert.Single(saved.Configuration.Router.RuleSetSources).Url);
-        Assert.NotNull(Assert.Single(saved.Index.Sources).Error);
-        Assert.Equal(
-            [
-                "/repos/example/first/git/trees/HEAD", "/repos/example/second/git/trees/HEAD",
-                "/repos/example/unavailable/git/trees/HEAD"
-            ],
-            handler.Requests.Select(uri => uri.AbsolutePath));
+    private static IReadOnlyList<RouterRuleSetReference> References(string targets) {
+        return RouterRuleTargetParser.Parse(targets).RuleSetReferences;
     }
 
-    [RavenServerFact]
-    public async Task Lazily_loading_a_catalog_publishes_new_tags_and_updates_the_index_age() {
-        await using var fixture = new RavenServerFixture();
-        await fixture.InitializeAsync();
-        using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        using var handler = new RedirectMessageHandler(
-            new HttpResponseMessage(HttpStatusCode.OK) {
-                Content = new StringContent(
-                    """{"tree":[{"path":"used.srs","type":"blob"},{"path":"new.srs","type":"blob"}]}""")
-            },
-            new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("SRSx"u8.ToArray()) });
-        var synchronizer = new RouterRuleSetSynchronizer(store,
-            new RouterRuleSetSourcePreparer(new TestHttpClientFactory(handler), new RecordingRuleSetCli()),
-            NullLogger<RouterRuleSetSynchronizer>.Instance);
-        using var directory = new TemporaryRuleSetDirectory();
-        var source = new RouterRuleSetSource {
-            Name = "Catalog", Format = RouterRuleSetSourceFormat.GitHubSrsCatalog,
-            Url = "https://github.com/example/catalog", TagPrefix = "catalog"
-        };
-        var indexedAt = DateTimeOffset.UtcNow.AddHours(-1);
-        await store.SaveAsync(await store.LoadSnapshotAsync(default), new EntityRouterRuleSetIndex {
-            Sources = [
-                new RouterRuleSetSourceStatus {
-                    SourceId = source.Id, SourceName = source.GetDisplayName(), LastSyncedAt = indexedAt,
-                    Fingerprint = RouterRuleSetSourceFingerprint.Compute(source),
-                    Tags = [new RouterRuleSetTag { Tag = "catalog:used" }]
-                }
-            ]
-        }, new Dictionary<string, string>(), default);
-
-        var references = RouterRuleTargetParser.Parse("catalog:used").RuleSetReferences;
-        await synchronizer.SynchronizeAsync([source], directory.Path, references);
-
-        var index = await store.LoadAsync(default);
-        var status = Assert.Single(index.Sources);
-        Assert.Equal(["catalog:new", "catalog:used"], status.Tags.Select(tag => tag.Tag));
-        Assert.True(status.LastSyncedAt > indexedAt);
-        Assert.Equal("catalog:used", Assert.Single(index.Artifacts).Tag);
-        Assert.Equal(2, handler.Requests.Count);
+    private static InvalidDataException Failure(string message) {
+        return new InvalidDataException(message, new IOException("disk detail; token=sensitive-value"));
     }
 
-    [RavenServerFact]
-    public async Task Disabling_router_saves_even_when_an_enabled_rule_has_a_missing_tag() {
-        await using var fixture = new RavenServerFixture();
-        await fixture.InitializeAsync();
-        using var documentStore = await fixture.CreateStoreAsync();
-        var store = new RouterRuleSetStore(documentStore);
-        var synchronizer = new RouterRuleSetSynchronizer(store,
-            new RouterRuleSetSourcePreparer(null!, new RecordingRuleSetCli()),
-            NullLogger<RouterRuleSetSynchronizer>.Instance);
-        var settings = new RouterSettingsService(null!, new RouterSettingsValidator(), synchronizer);
-        var request = new RouterSettingsRequest {
-            Router = new RouterSettingsDto {
-                Enabled = true, RuleSetSources = [], Rules = [
-                    new RouterRule {
-                        Name = "Broken rule", Enabled = true, TargetsText = "ruleset:missing"
-                    }
-                ]
-            }
-        };
-        await Assert.ThrowsAsync<ValidationException>(() => settings.UpdateAsync(request));
-        request.Router.Enabled = false;
-        await settings.UpdateAsync(request);
-        var configuration = (await store.LoadSnapshotAsync(default)).Configuration.Router;
-        configuration.Enabled.Should().BeFalse();
-        configuration.Rules.Should().ContainSingle().Which.TargetsText.Should().Be("ruleset:missing");
+    private static async Task<(Guid A, Guid B)> SeedAsync(IDocumentStore store, RouterRuleSetSource[] sources,
+        string targets, bool twoNodes = false) {
+        using var session = store.OpenAsyncSession();
+        var configuration = new EntityGlobalConfiguration();
+        configuration.Router.Enabled = true;
+        configuration.Router.RuleSetSources = [.. sources];
+        configuration.Router.Rules = [new RouterRule { Enabled = true, TargetsText = targets }];
+        await session.StoreAsync(configuration, configuration.Id);
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        await AddNodeAsync(a, "A", 1);
+        if (twoNodes) await AddNodeAsync(b, "B", 2);
+        await session.SaveChangesAsync();
+        return (a, b);
+
+        async Task AddNodeAsync(Guid id, string name, int number) {
+            var node = new EntityClusterNode { NodeId = id, Name = name, Id = $"EntityClusterNodes/{number}" };
+            await session.StoreAsync(node, node.Id);
+            var heartbeat = new EntityNodeRuntimeState {
+                Id = NodeStatusReporter.GetStateId(id), NodeId = id, InstanceId = "test",
+                HeartbeatAt = DateTimeOffset.UtcNow
+            };
+            await session.StoreAsync(heartbeat, heartbeat.Id);
+        }
     }
 
     [RavenServerFact]
@@ -448,6 +437,26 @@ public sealed class RouterRuleSetSynchronizerTests {
         };
     }
 
+    private class TopologyObservingStore : DispatchProxy {
+        public IDocumentStore Store { get; set; } = null!;
+        public int TopologyLookups { get; private set; }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) {
+            if (method?.Name == "get_Maintenance") TopologyLookups++;
+            return method!.Invoke(Store, args);
+        }
+    }
+
+    private sealed class CatalogHandler : HttpMessageHandler {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
+            CancellationToken cancellationToken) {
+            var content = request.RequestUri!.AbsolutePath.EndsWith("/test-tree", StringComparison.Ordinal)
+                ? """{"tree":[{"path":"test.srs","type":"blob"}]}"""
+                : """{"tree":[{"path":"geo","type":"tree","sha":"geo"},{"path":"geosite","type":"tree","sha":"test-tree"},{"path":"geoip","type":"tree","sha":"test-tree"}]}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content) });
+        }
+    }
+
     private sealed class TemporaryRuleSetDirectory : IDisposable {
         private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("router-rulesets-test-");
 
@@ -461,9 +470,9 @@ public sealed class RouterRuleSetSynchronizerTests {
     }
 
     private sealed class RecordingRuleSetCli : IRouterRuleSetCli {
-        public string OutputSuffix { get; set; } = string.Empty;
+        public Exception? Failure { get; set; }
         public Func<Task>? BeforeCompile { get; set; }
-        public List<string> CompiledSources { get; } = [];
+        public ConcurrentBag<string> CompiledSources { get; } = [];
 
         public Task DecompileAsync(string input, string output, CancellationToken token) {
             return File.WriteAllTextAsync(output, File.ReadAllText(input)[3..], token);
@@ -473,7 +482,8 @@ public sealed class RouterRuleSetSynchronizerTests {
             var source = await File.ReadAllTextAsync(input, cancellationToken);
             CompiledSources.Add(source);
             if (BeforeCompile is { } beforeCompile) await beforeCompile();
-            await File.WriteAllTextAsync(output, "SRS" + source + OutputSuffix, cancellationToken);
+            if (Failure is { } failure) throw failure;
+            await File.WriteAllTextAsync(output, "SRS" + source, cancellationToken);
         }
 
         public Task ConvertAdGuardAsync(string input, string output, CancellationToken cancellationToken) {

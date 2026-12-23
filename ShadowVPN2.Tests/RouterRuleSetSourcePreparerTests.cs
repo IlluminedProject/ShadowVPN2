@@ -134,6 +134,15 @@ public sealed class RouterRuleSetSourcePreparerTests {
     }
 
     [Fact]
+    public async Task Text_source_compiles_domain_suffixes_with_stray_opening_quotes() {
+        var fixture = Encoding.UTF8.GetBytes("\"certr.ru\n\"med-brat.com\n\"sertifikat-med-3.org\n0-00.lordfilm0.biz");
+        var rule = await PrepareAsync(fixture, RouterRuleSetSourceFormat.PlainTextList, "antifilter-domains",
+            prepared => ReadRuleAsync(prepared, "antifilter-domains"));
+        Assert.Equal(["certr.ru", "med-brat.com", "sertifikat-med-3.org", "0-00.lordfilm0.biz"],
+            rule.GetProperty("domain_suffix").EnumerateArray().Select(x => x.GetString()));
+    }
+
+    [Fact]
     public void Plain_text_preserves_hosts_and_source_line_numbers() {
         var result = RouterPlainTextRuleSetParser.Parse(
             "# list\ndomain:example.org # suffix\nfull:exact.example\n0.0.0.0 host.example other.example\n2001:db8::1\nregexp:[");
@@ -150,7 +159,7 @@ public sealed class RouterRuleSetSourcePreparerTests {
         var directory = Directory.CreateTempSubdirectory();
         try {
             var source = new RouterRuleSetSource
-                { Url = "https://example.test/fixture.dat", Format = format, TagPrefix = prefix };
+                { Url = "https://example.test/fixture.dat", Format = format, TagPrefix = prefix, TagName = prefix };
             var prepared =
                 await new RouterRuleSetSourcePreparer(new FixtureClientFactory(_ => fixture), new RecordingCli())
                     .PrepareAsync(source, directory.FullName, CancellationToken.None);

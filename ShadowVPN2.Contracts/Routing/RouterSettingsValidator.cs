@@ -115,19 +115,6 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                         .WithMessage("Invalid rule-set tag prefix")
                         .When(RouterRuleSetSourceFormats.IsCollection);
                 });
-            RuleFor(x => x.Router).Custom((settings, context) => {
-                if (settings.Rules is null || settings.RuleSetSources is null ||
-                    settings.RuleSetSources.Any(source => source is { Enabled: true })) return;
-                if (!settings.Enabled) return;
-                // With enabled sources, tag membership and attributes are resolved against the server index.
-                for (var index = 0; index < settings.Rules.Count; index++) {
-                    if (settings.Rules[index] is not { Enabled: true } rule) continue;
-                    foreach (var reference in RouterRuleTargetParser.Parse(rule.TargetsText).RuleSetReferences) {
-                        context.AddFailure($"Router.Rules[{index}].TargetsText",
-                            $"Line {reference.LineNumber}: Rule set '{reference.Tag}' not found in enabled sources");
-                    }
-                }
-            });
             RuleFor(x => x.Router.NodeDefaultRoutes).NotNull()
                 .WithMessage("Node default routes collection is required");
             RuleForEach(x => x.Router.NodeDefaultRoutes).NotNull()

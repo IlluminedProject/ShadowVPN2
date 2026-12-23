@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Infrastructure.Authentication;
@@ -89,8 +90,12 @@ public sealed class RouterController(
     }
 
     [HttpPost("rule-sets/refresh")]
+    [HttpPost("rulesets/refresh")]
     [Authorize(Policy = AppPermissions.Settings.Manage)]
-    public Task<RouterRuleSetRefreshResponse> RefreshRuleSets(CancellationToken cancellationToken) {
-        return routerSettingsService.RefreshRuleSetsAsync(cancellationToken);
+    public Task<RouterRuleSetRefreshResponse> RefreshRuleSets(
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)]
+        RouterRuleSetRefreshRequest? request, CancellationToken cancellationToken) {
+        return routerSettingsService.RefreshRuleSetsAsync(request ?? new RouterRuleSetRefreshRequest(),
+            cancellationToken);
     }
 }

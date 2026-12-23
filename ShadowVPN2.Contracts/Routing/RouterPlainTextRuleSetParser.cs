@@ -24,7 +24,12 @@ public static class RouterPlainTextRuleSetParser {
                 }
             }
             else {
-                translated.Append(line).AppendLine();
+                // Some domain feeds contain bare suffixes with a stray opening quote.
+                if (!line.IsEmpty && line[0] == '"')
+                    translated.Append("suffix:").Append(line[1..]);
+                else
+                    translated.Append(line);
+                translated.AppendLine();
                 sourceLines.Add(index);
             }
         }

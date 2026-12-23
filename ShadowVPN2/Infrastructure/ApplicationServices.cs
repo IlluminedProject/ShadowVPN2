@@ -134,6 +134,7 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<RouterRuleSetSourcePreparer>();
         builder.Services.AddSingleton<RouterRuleSetStore>();
         builder.Services.AddSingleton<RouterRuleSetSynchronizer>();
+        builder.Services.AddHostedService<RouterRuleSetSyncWorker>();
         builder.Services.AddSingleton<RouterRuntimeClient>();
 
         builder.Services.AddSingleton<RouterRuntimeService>();

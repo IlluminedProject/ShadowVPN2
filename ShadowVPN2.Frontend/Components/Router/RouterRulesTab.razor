@@ -31,11 +31,15 @@
         </div>
     }
 
+    @{ var diagnostics = new RouterRuleSetDiagnostics(Model.RuleSetSources, Index); }
     <div class="table-responsive router-rule-list">
         <table class="table align-middle mb-0">
             <tbody @ref="_listElement">
                 @foreach (var rule in ScopedRules)
                 {
+                    var targets = RouterRuleTargetParser.Parse(rule.TargetsText);
+                    var issues = diagnostics.GetIssues(targets).ToArray();
+                    var tooltip = issues.Length == 0 ? null : string.Join('\n', issues.Select(issue => issue.ToString()));
                     <tr class="router-rule-row @(rule.Enabled ? null : "router-rule-row--disabled")"
                         data-reorder-id="@rule.Id" @key="rule.Id">
                         <td class="router-rule-row__handle-cell">
@@ -56,13 +60,25 @@
                             </div>
                         </td>
                         <td class="router-rule-row__content-cell">
-                            <button type="button" class="router-rule-row__content" @onclick="() => OpenRule(rule)">
+                            <button type="button" class="router-rule-row__content" @onclick="() => OpenRule(rule)"
+                                    title="@tooltip">
                                 <span class="router-rule-row__name">@rule.Name</span>
                                 <span class="router-rule-row__badges">
                                     <span class="badge text-bg-secondary">@ScopeLabel(rule)</span>
-                                    @foreach (var condition in ConditionBadges(rule))
+                                    @foreach (var condition in ConditionBadges(rule, targets))
                                     {
                                         <span class="badge text-bg-light">@condition</span>
+                                    }
+                                    @if (issues.Length > 0)
+                                    {
+                                        var missing = issues.Count(issue => issue.Unavailable && !issue.Pending);
+                                        var errors = issues.Any(issue => !issue.Pending);
+                                        var label = missing > 0 ? diagnostics.SkipsRule(targets, issues)
+                                                ? "Rule skipped: missing rule sets"
+                                                : $"{missing} missing rule set(s) (excluded)"
+                                                : errors ? "Errors" : "Syncing rule sets…";
+                                        <span class="badge @(errors ? "text-bg-danger" : "text-bg-info")"
+                                              title="@tooltip">@label</span>
                                     }
                                     <span class="badge text-bg-primary">@RouteLabel(rule.Route)</span>
                                     @if (!rule.Enabled)
@@ -103,7 +119,7 @@
 {
     <RouterRuleDrawer Rule="_editingRule"
                       Nodes="Nodes"
-                      RuleSetEntries="RuleSetEntries" HasRuleSetIndex="HasRuleSetIndex"
+                      Sources="Model.RuleSetSources" Index="Index"
                       Exits="Model.Exits"
                       Groups="Model.Groups"
                       Changed="NotifyChanged"
@@ -131,8 +147,7 @@
 @code {
     [Parameter][EditorRequired] public RouterSettingsDto Model { get; set; } = new();
     [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
-    [Parameter] public IReadOnlyList<RouterRuleSetResolvedTag> RuleSetEntries { get; set; } = [];
-    [Parameter] public bool HasRuleSetIndex { get; set; }
+    [Parameter] public RouterRuleSetIndexResponse? Index { get; set; }
     [Parameter] public EventCallback Changed { get; set; }
 
     private RouterRule? _editingRule;
@@ -256,13 +271,11 @@
         _ => string.Empty
     };
 
-    private static IEnumerable<string> ConditionBadges(RouterRule rule)
+    private static IEnumerable<string> ConditionBadges(RouterRule rule, RouterRuleTargetParseResult targets)
     {
-        var targets = RouterRuleTargetParser.Parse(rule.TargetsText);
         if (targets.Domains.Count + targets.DomainSuffixes.Count + targets.DomainKeywords.Count + targets.DomainRegexes.Count > 0) yield return "Domains";
         if (targets.DestinationCidrs.Count > 0) yield return "CIDRs";
         if (targets.RuleSetTags.Count > 0) yield return "Rule sets";
-        if (targets.Errors.Count > 0) yield return "Invalid targets";
         if (rule.DestinationPorts.Count > 0) yield return "Ports";
         if (rule.Networks.Count > 0) yield return "Networks";
         if (rule.Protocols.Count > 0) yield return "Protocols";

@@ -3,7 +3,7 @@
 @attribute [Authorize(Policy = "Settings.View")]
 @inject IRouterApplicationService RouterApi
 @inject ILogger<AdminRouter> Logger
-@implements IDisposable
+@implements IAsyncDisposable
 
 <PageTitle>Router - ShadowVPN2</PageTitle>
 
@@ -57,6 +57,41 @@
                 {
                     <div class="alert alert-success" role="status">@_message</div>
                 }
+                @if (_indexError is not null)
+                {
+                    <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2" role="alert">
+                        @_indexError
+                        <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_subscribing"
+                                @onclick="SubscribeToIndexAsync">Retry
+                        </button>
+                    </div>
+                }
+                @if (PendingSources > 0)
+                {
+                    <p class="alert alert-info" role="status">Syncing @PendingSources rule-set source(s)…</p>
+                }
+                @if (RulesWithUnavailableTags > 0)
+                {
+                    <p class="alert alert-danger" role="alert">@RulesWithUnavailableTags routing rule(s) reference
+                        unavailable rule-set tags — missing tags are excluded from sing-box.</p>
+                }
+                @if (FailedSources > 0)
+                {
+                    <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2" role="alert">
+                        @FailedSources rule-set source(s) failed to sync.
+                        <button type="button" class="btn btn-sm btn-outline-secondary"
+                                @onclick="() => _tab = RouterTab.RuleSets">View sources
+                        </button>
+                        <AuthorizeView Policy="Settings.Manage" Context="authorization">
+                            <button type="button" class="btn btn-sm btn-outline-secondary" disabled="@_retryingFailed"
+                                    @onclick="RetryFailedAsync">@(_retryingFailed ? "Queuing…" : "Retry failed")</button>
+                        </AuthorizeView>
+                    </div>
+                }
+                @if (_retryError)
+                {
+                    <p class="alert alert-danger" role="alert">Could not retry failed rule-set sources.</p>
+                }
                 <nav class="nav nav-tabs flex-nowrap overflow-x-auto router-tabs" aria-label="Router sections">
                     @foreach (var tab in Enum.GetValues<RouterTab>())
                     {
@@ -67,7 +102,12 @@
                             {
                                 <span class="badge bg-secondary-subtle text-secondary-emphasis">@count</span>
                             }
-                            @if (_invalidTabs.Contains(tab))
+                            @if (tab == RouterTab.RuleSets && PendingSources > 0)
+                            {
+                                <span class="badge bg-info-subtle text-info-emphasis">Syncing</span>
+                            }
+                            @if (_invalidTabs.Contains(tab) || (tab == RouterTab.RuleSets && FailedSources > 0) ||
+                                 (tab == RouterTab.Rules && RulesWithUnavailableTags > 0))
                             {
                                 <span class="badge bg-danger-subtle text-danger-emphasis">Errors</span>
                             }
@@ -78,8 +118,8 @@
                     @switch (_tab)
                     {
                         case RouterTab.Rules:
-                            <RouterRulesTab Model="_request.Router" Nodes="_nodes" RuleSetEntries="RuleSetEntries"
-                                            HasRuleSetIndex="@(_ruleSetIndex is not null)" Changed="MarkDirty"/>
+                            <RouterRulesTab Model="_request.Router" Nodes="_nodes" Index="_ruleSetIndex"
+                                            Changed="MarkDirty"/>
                             break;
                         case RouterTab.Exits:
                             <RouterExitsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
@@ -90,8 +130,7 @@
                             break;
                         case RouterTab.RuleSets:
                             <RouterRuleSetsTab Model="_request.Router" RouterApi="RouterApi" Index="_ruleSetIndex"
-                                               ReloadIndex="LoadRuleSetIndexAsync" IndexError="@_indexError"
-                                               Changed="MarkDirty"/>
+                                               SavedSourceIds="_savedSourceIds" Nodes="_nodes" Changed="MarkDirty"/>
                             break;
                         case RouterTab.Status:
                             <RouterStatusTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"/>
@@ -124,8 +163,53 @@
     private IReadOnlyList<NodeResponse> _nodes = [];
     private RouterRuleSetIndexResponse? _ruleSetIndex;
     private string? _indexError;
-    private IReadOnlyList<RouterRuleSetResolvedTag> RuleSetEntries => _ruleSetIndex is null ? [] : RouterRuleSetTagResolver.Resolve(_request.Router.RuleSetSources, _ruleSetIndex);
+    private IAsyncDisposable? _indexSubscription;
+    private readonly CancellationTokenSource _indexLifetime = new();
+    private bool _subscribing;
+    private bool _subscriptionAttempted;
+    private bool _disposed;
+    private bool _retryingFailed;
+    private bool _retryError;
+
+    private int PendingSources => _ruleSetIndex?.Sources.Count(source => source.State is
+            RouterRuleSetSourceSyncState.Pending or RouterRuleSetSourceSyncState.Syncing) ?? 0;
+
+    private int FailedSources => _ruleSetIndex?.Sources.Count(source => source.State == RouterRuleSetSourceSyncState.Failed) ?? 0;
+    private int RulesWithUnavailableTags { get; set; }
+
+    private void UpdateRuleSetWarnings()
+    {
+        if (_ruleSetIndex is null)
+        {
+            RulesWithUnavailableTags = 0;
+            return;
+        }
+
+        var diagnostics = new RouterRuleSetDiagnostics(_request.Router.RuleSetSources, _ruleSetIndex);
+        RulesWithUnavailableTags = _request.Router.Rules.Count(rule => rule.Enabled &&
+                                                                       diagnostics.GetIssues(RouterRuleTargetParser.Parse(rule.TargetsText)).Any(issue => issue.Unavailable && !issue.Pending));
+    }
+
+    private async Task RetryFailedAsync()
+    {
+        _retryingFailed = true;
+        _retryError = false;
+        try
+        {
+            await RouterApi.RefreshRuleSetsAsync(new RouterRuleSetRefreshRequest { FailedOnly = true });
+        }
+        catch (ApplicationServiceException ex)
+        {
+            Logger.LogWarning(ex, "Could not retry failed rule-set sources");
+            _retryError = true;
+        }
+        finally
+        {
+            _retryingFailed = false;
+        }
+    }
     private IReadOnlySet<Guid> _savedExitIds = new HashSet<Guid>();
+    private IReadOnlySet<Guid> _savedSourceIds = new HashSet<Guid>();
     private bool _loading = true;
     private bool _loaded;
     private bool _saving;
@@ -149,11 +233,12 @@
             _request = new RouterSettingsRequest { Router = settings };
             _nodes = await nodesTask;
             _savedExitIds = settings.Exits.Select(exit => exit.Id).ToHashSet();
+            _savedSourceIds = settings.RuleSetSources.Select(source => source.Id).ToHashSet();
             _editContext = new EditContext(_request);
             _editContext.OnFieldChanged += OnFieldChanged;
             _editorState.MarkClean(_request.Router);
             _loaded = true;
-            await LoadRuleSetIndexAsync();
+
         }
         catch (ApplicationServiceException ex)
         {
@@ -166,18 +251,47 @@
         }
     }
 
-    private async Task LoadRuleSetIndexAsync()
+    protected override Task OnAfterRenderAsync(bool firstRender)
     {
-        _indexError = null;
+        return _loaded && !_subscriptionAttempted ? SubscribeToIndexAsync() : Task.CompletedTask;
+    }
+
+    private async Task SubscribeToIndexAsync()
+    {
+        if (_subscribing || _indexSubscription is not null || _disposed) return;
+        _subscriptionAttempted = true;
+        _subscribing = true;
         try
         {
-            _ruleSetIndex = await RouterApi.GetRuleSetIndexAsync();
+            var subscription = await RouterApi.SubscribeRuleSetIndexAsync(ReceiveIndexAsync, _indexLifetime.Token);
+            if (_disposed) await subscription.DisposeAsync();
+            else _indexSubscription = subscription;
+        }
+        catch (OperationCanceledException) when (_disposed)
+        {
         }
         catch (ApplicationServiceException ex)
         {
-            Logger.LogWarning(ex, "Could not load router rule-set index");
+            Logger.LogWarning(ex, "Could not subscribe to the router rule-set index");
             _indexError = "Could not load the rule-set index.";
         }
+        finally
+        {
+            _subscribing = false;
+            if (!_disposed) StateHasChanged();
+        }
+    }
+
+    private Task ReceiveIndexAsync(RouterRuleSetIndexResponse index)
+    {
+        return InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            _ruleSetIndex = index;
+            UpdateRuleSetWarnings();
+            _indexError = null;
+            StateHasChanged();
+        });
     }
 
     private async Task SaveAsync()
@@ -199,8 +313,12 @@
             await RouterApi.SaveSettingsAsync(_request);
             _editorState.MarkClean(_request.Router);
             _savedExitIds = _request.Router.Exits.Select(exit => exit.Id).ToHashSet();
-            _message = "Router settings saved.";
-            await LoadRuleSetIndexAsync();
+            _savedSourceIds = _request.Router.RuleSetSources.Select(source => source.Id).ToHashSet();
+            var needsSync = _request.Router.RuleSetSources.Any(source => source.Enabled &&
+                                                                         !(_ruleSetIndex?.Sources.Any(status => status.SourceId == source.Id &&
+                                                                                                                status.Fingerprint == RouterRuleSetSourceFingerprint.Compute(source) &&
+                                                                                                                status.State == RouterRuleSetSourceSyncState.Synced) ?? false));
+            _message = needsSync ? "Router settings saved. Syncing rule sets in background…" : "Router settings saved.";
         }
         catch (ApplicationServiceException ex)
         {
@@ -222,6 +340,7 @@
     private void MarkDirty()
     {
         _editorState.MarkDirty();
+        UpdateRuleSetWarnings();
         _message = null;
         if (_invalidTabs.Count != 0) ShowValidation();
     }
@@ -264,12 +383,14 @@
             _editContext.OnFieldChanged -= OnFieldChanged;
         _request = new RouterSettingsRequest { Router = _editorState.Reset() };
         _savedExitIds = _request.Router.Exits.Select(exit => exit.Id).ToHashSet();
+        _savedSourceIds = _request.Router.RuleSetSources.Select(source => source.Id).ToHashSet();
         _editContext = new EditContext(_request);
         _editContext.OnFieldChanged += OnFieldChanged;
         _saveException = null;
         _message = null;
         _invalidTabs.Clear();
         _invalidGroups.Clear();
+        UpdateRuleSetWarnings();
     }
 
     private int? Count(RouterTab tab) => tab switch
@@ -282,10 +403,15 @@
     };
 
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
+        _disposed = true;
+        await _indexLifetime.CancelAsync();
+        _indexLifetime.Dispose();
         if (_editContext is not null)
             _editContext.OnFieldChanged -= OnFieldChanged;
+        if (_indexSubscription is not null)
+            await _indexSubscription.DisposeAsync();
     }
 
     private enum RouterTab

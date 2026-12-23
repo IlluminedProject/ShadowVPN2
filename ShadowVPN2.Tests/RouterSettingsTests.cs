@@ -145,7 +145,7 @@ public sealed class RouterSettingsTests {
     }
 
     [Fact]
-    public void Validation_rejects_missing_target_unknown_rule_set_bad_cidr_port_and_null_collection() {
+    public void Validation_rejects_missing_route_target_bad_cidr_port_and_null_collection() {
         var request = new RouterSettingsRequest {
             Router = new RouterSettingsDto {
                 Enabled = true,
@@ -162,7 +162,7 @@ public sealed class RouterSettingsTests {
         var failures = validator.Validate(request);
         failures.IsValid.Should().BeFalse();
         failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("Default route targets"));
-        failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("Line 2: Rule set 'missing-tag'"));
+        failures.Errors.Should().NotContain(failure => failure.ErrorMessage.Contains("missing-tag"));
         failures.Errors.Should()
             .Contain(failure => failure.ErrorMessage.Contains("Line 3: Invalid IP address or CIDR"));
         failures.Errors.Should().Contain(failure => failure.ErrorMessage.Contains("port ranges"));
@@ -325,6 +325,79 @@ public sealed class RouterSettingsTests {
         saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().Be(username);
         saved.RouterSecrets.RelayPassword.Should().Be(password);
+    }
+
+    [RavenServerFact]
+    public async Task Router_service_persists_changed_sources_and_rules_without_synchronizing() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var store = await fixture.CreateStoreAsync();
+        using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        using var globalConfigurationService =
+            new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
+        var service = new RouterSettingsService(globalConfigurationService, new RouterSettingsValidator(), null!);
+        var source = new RouterRuleSetSource {
+            Name = "External list", Kind = RouterRuleSetSourceKind.Url, Format = RouterRuleSetSourceFormat.SingBoxSrs,
+            Url = "https://example.org/original.srs", TagName = "geo:external", Enabled = true
+        };
+        var rule = new RouterRule { Name = "Route external list", Enabled = true, TargetsText = "geo:external" };
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto { Enabled = true, RuleSetSources = [source], Rules = [rule] }
+        };
+        await service.UpdateAsync(request);
+
+        source.Url = "https://example.org/replacement.srs";
+        source.TagName = "geo:replacement";
+        rule.TargetsText = "# Revised rule\ngeo:replacement";
+        await service.UpdateAsync(request);
+
+        using var session = store.OpenAsyncSession();
+        var saved =
+            await session.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
+        Assert.NotNull(saved);
+        var savedSource = Assert.Single(saved.Router.RuleSetSources);
+        Assert.True(savedSource.Enabled);
+        Assert.Equal(source.Id, savedSource.Id);
+        Assert.Equal("https://example.org/replacement.srs", savedSource.Url);
+        Assert.Equal("geo:replacement", savedSource.TagName);
+        Assert.Equal("# Revised rule\ngeo:replacement", Assert.Single(saved.Router.Rules).TargetsText);
+    }
+
+    [RavenServerFact]
+    public async Task Concurrent_global_update_preserves_the_saved_router_configuration() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var store = await fixture.CreateStoreAsync();
+        using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        using var global = new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
+        var router = new RouterSettingsService(global, new RouterSettingsValidator(), null!);
+        await global.UpdateAsync(config => config.PanelPath = "/original");
+
+        var loaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var concurrent = global.UpdateAsync(async config => {
+            loaded.TrySetResult();
+            await release.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            config.PanelPath = "/updated";
+        });
+        await loaded.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try {
+            await router.UpdateAsync(new RouterSettingsRequest {
+                Router = new RouterSettingsDto {
+                    Enabled = true, RelayPort = 18081, RuleSetSources = [],
+                    Rules = [new RouterRule { Enabled = true, Name = "Missing list", TargetsText = "ruleset:missing" }]
+                }
+            });
+        }
+        finally {
+            release.SetResult();
+            await concurrent;
+        }
+
+        var saved = await global.GetAsync();
+        Assert.Equal("/updated", saved.PanelPath);
+        Assert.Equal(18081, saved.Router.RelayPort);
+        Assert.Equal("ruleset:missing", Assert.Single(saved.Router.Rules).TargetsText);
     }
 
     [RavenServerFact]

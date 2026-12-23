@@ -39,22 +39,21 @@
                         }
                     </ul>
                 </div>
-                <button type="button" class="btn btn-outline-secondary" disabled="@_refreshing"
-                        @onclick="RefreshAsync">@(_refreshing ? "Refreshing…" : "Refresh")</button>
+                <button type="button" class="btn btn-outline-secondary"
+                        disabled="@(_refreshing || !HasRefreshableSources)"
+                        @onclick="() => RefreshAsync()">@(_refreshing && _refreshSourceId is null ? "Queuing…" : "Refresh all")</button>
+                @if (HasFailedSources)
+                {
+                    <button type="button" class="btn btn-outline-secondary" disabled="@_refreshing"
+                            @onclick="() => RefreshAsync(failedOnly: true)">Retry failed
+                    </button>
+                }
             </div>
         </AuthorizeView>
     </header>
-    @if (IndexError is not null)
+    @if (_refreshError)
     {
-        <div class="alert alert-warning" role="alert">@IndexError <button type="button"
-                                                                          class="btn btn-sm btn-outline-secondary"
-                                                                          @onclick="ReloadIndex">Retry
-            </button>
-        </div>
-    }
-    @if (_refreshMessage is not null)
-    {
-        <p class="alert alert-info" role="status">@_refreshMessage</p>
+        <p class="alert alert-danger" role="alert">Could not queue rule-set synchronization.</p>
     }
     @{
         var entries = GetEntries();
@@ -70,10 +69,12 @@
             @foreach (var source in Model.RuleSetSources)
             {
                 var indexed = GetIndexStatus(source);
-                var stale = IsStale(source, indexed);
-                if (stale) indexed = null;
-                var tagCount = source.Kind != RouterRuleSetSourceKind.Inline ? indexed?.Tags.Count ?? 0 :
-                        RouterRuleSetTagResolver.GetInlineTagName(source) is null ? 0 : 1;
+                var fingerprint = RouterRuleSetSourceFingerprint.Compute(source);
+                var stale = IsSyncStale(indexed, fingerprint);
+                var status = stale ? null : indexed;
+                var cache = indexed is not null && (indexed.LastSyncedAt is not null || indexed.Tags.Count > 0);
+                var staleTags = indexed is not null && cache && indexed.Fingerprint != fingerprint;
+                var tagCount = GetDisplayTags(source, indexed, fingerprint).Count;
                 var resolved = entries.Where(entry => entry.Source.Id == source.Id).ToArray();
                 <tr class="router-rule-row @(source.Enabled ? null : "router-rule-row--disabled")"
                     data-reorder-id="@source.Id" @key="source.Id">
@@ -114,6 +115,17 @@
                                 {
                                     <span class="badge text-bg-warning">Disabled</span>
                                 }
+                                else
+                                {
+                                    <span class="badge d-inline-flex align-items-center gap-1 @StateClass(status?.State)"
+                                          title="@StatusDetails(status, cache, stale, staleTags)">
+                                        @if (status?.State == RouterRuleSetSourceSyncState.Syncing)
+                                        {
+                                            <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                                        }
+                                        @StateLabel(status?.State, stale)
+                                    </span>
+                                }
                             </div>
                         </div>
                         @if (source.Kind == RouterRuleSetSourceKind.Url && PublicLink(source.Url) is { } url)
@@ -128,13 +140,66 @@
                         {
                             <div class="small text-body-secondary">@StaleSourceMessage</div>
                         }
-                        else if (indexed?.Error is { } error)
+                        else if (staleTags)
                         {
-                            <div class="small text-danger">@error</div>
+                            <div class="small text-body-secondary">@StaleTagsMessage</div>
                         }
-                        else
+                        @if (status is not null)
                         {
-                            <div class="small text-body-secondary">@(indexed?.LastSyncedAt?.ToLocalTime().ToString("g") ?? "Never synchronized")</div>
+                            @if (status.State == RouterRuleSetSourceSyncState.Syncing && NodeLabel(status.SyncingNodeId, status.SyncingNodeName) is { } syncingNode)
+                            {
+                                <div class="small text-body-secondary">Syncing on @syncingNode…</div>
+                            }
+
+                            @if (status.LastAttemptAt is { } attempted)
+                            {
+                                <div class="small text-body-secondary">Last attempt: @LocalTime(attempted)</div>
+                            }
+
+                            @if (status.LastSyncedAt is { } synced)
+                            {
+                                var syncedNode = NodeLabel(status.LastSucceededNodeId, status.LastSucceededNodeName);
+                                var cacheLabel = staleTags ? "Previous settings last synchronized" :
+                                        status.State == RouterRuleSetSourceSyncState.Failed ? "Using cached tags from" : "Updated";
+                                <div class="small text-body-secondary">@cacheLabel @LocalTime(synced)@(syncedNode is not null ? $" via {syncedNode}" : null)</div>
+                            }
+
+                            @if (status.NextRetryAt is { } retry)
+                            {
+                                <div class="small text-body-secondary">Next retry: @LocalTime(retry)</div>
+                            }
+
+                            @if (status.Error is { } error)
+                            {
+                                <div class="small text-danger">@FirstErrorLine(error)</div>
+                            }
+
+                            @if (status.ErrorDetails is not null || status.NodeErrors.Count > 0)
+                            {
+                                <details class="small">
+                                    <summary>Error details</summary>
+                                    @if (status.NodeErrors.Count == 0 && status.ErrorDetails is { } details)
+                                    {
+                                        <div class="text-break rule-set-error-details">@details</div>
+                                    }
+                                    @if (status.NodeErrors.Count > 0)
+                                    {
+                                        <ul class="mb-0">
+                                            @foreach (var failure in status.NodeErrors)
+                                            {
+                                                <li><strong>@NodeLabel(failure.NodeId, failure.NodeName)</strong>
+                                                    · @LocalTime(failure.FailedAt)
+                                                    <div class="text-break rule-set-error-details">@failure.ErrorDetails</div>
+                                                </li>
+                                            }
+                                        </ul>
+                                    }
+                                </details>
+                            }
+                        }
+                        @if (source.Enabled && status?.LastSyncedAt is null)
+                        {
+                            <div class="small text-body-secondary">@(cache ? staleTags ? "Previous settings have a cached index." : "Using the last successful index." : "No cached index.")</div>
                         }
                     </td>
                     <td class="router-rule-row__action-cell">
@@ -143,6 +208,12 @@
                                     @onclick="() => Inspect(source)">Tags
                             </button>
                             <AuthorizeView Policy="Settings.Manage">
+                                @if (source.Enabled && SavedSourceIds.Contains(source.Id) && !stale)
+                                {
+                                    <button type="button" class="btn btn-sm btn-outline-secondary"
+                                            aria-label="Refresh @SourceName(source)" disabled="@_refreshing"
+                                            @onclick="() => RefreshAsync(source.Id)">@(_refreshing && _refreshSourceId == source.Id ? "Queuing…" : "Refresh")</button>
+                                }
                                 <button type="button" class="btn btn-sm btn-outline-danger"
                                         aria-label="Delete @SourceName(source)" @onclick="() => RequestDelete(source)">
                                     Delete
@@ -162,8 +233,11 @@
     <RouterDrawer Title="@($"Tags · {SourceName(inspected)}")" OnClose="CloseInspector">
         @{
             var indexed = GetIndexStatus(inspected);
-            var stale = IsStale(inspected, indexed);
-            var tags = GetDisplayTags(inspected, stale ? null : indexed);
+            var fingerprint = RouterRuleSetSourceFingerprint.Compute(inspected);
+            var stale = IsSyncStale(indexed, fingerprint);
+            var staleTags = indexed is not null && indexed.Fingerprint != fingerprint && indexed.Tags.Count > 0;
+            var canInspect = SavedSourceIds.Contains(inspected.Id) && !stale;
+            var tags = GetDisplayTags(inspected, indexed, fingerprint);
             var visible = tags.Where(tag => tag.Tag.Contains(_filter, StringComparison.OrdinalIgnoreCase)).Take(100).ToArray();
             var sourceEntries = entries.Where(entry => entry.Source.Id == inspected.Id).ToDictionary(entry => entry.Tag.Tag, StringComparer.OrdinalIgnoreCase);
         }
@@ -180,11 +254,12 @@
             <div class="tag-inspector__results" tabindex="0" role="region" aria-label="Matching tags">
                 @if (visible.Length == 0)
                 {
-                    var emptyMessage = (stale, tags.Count, inspected.Kind) switch
+                    var emptyMessage = (stale, staleTags, tags.Count, inspected.Kind) switch
                     {
-                            (true, _, _) => StaleSourceMessage,
-                            (_, 0, RouterRuleSetSourceKind.Inline) => "No valid tag name configured for this source.",
-                            (_, 0, _) => "No tags indexed for this source.",
+                            (true, _, 0, _) => StaleSourceMessage,
+                            (_, true, 0, _) => StaleTagsMessage,
+                            (_, _, 0, RouterRuleSetSourceKind.Inline) => "No valid tag name configured for this source.",
+                            (_, _, 0, _) => "No tags indexed for this source.",
                             _ => "No matching tags."
                     };
                     <p class="text-body-secondary mb-0">@emptyMessage</p>
@@ -198,8 +273,8 @@
                             <li class="tag-inspector__row">
                                 <div class="d-flex flex-wrap align-items-baseline gap-2">
                                     <button type="button" class="btn btn-link p-0 text-start text-break"
-                                            aria-expanded="@(_expandedTag == tag.Tag ? "true" : "false")"
-                                            aria-label="View contents of @tag.Tag"
+                                            aria-expanded="@(canInspect && _expandedTag == tag.Tag ? "true" : "false")"
+                                            aria-label="View contents of @tag.Tag" disabled="@(!canInspect)"
                                             @onclick="() => _expandedTag = _expandedTag == tag.Tag ? null : tag.Tag">
                                         <code class="text-body">@tag.Tag</code>
                                     </button>
@@ -216,9 +291,10 @@
                                 {
                                     <div class="small text-body-secondary text-break">@string.Join(", ", tag.Attributes)</div>
                                 }
-                                @if (_expandedTag == tag.Tag)
+                                @if (canInspect && _expandedTag == tag.Tag)
                                 {
-                                    <RouterRuleSetTagContents @key="(inspected.Id, tag.Tag)" RouterApi="RouterApi"
+                                    <RouterRuleSetTagContents @key="(inspected.Id, fingerprint, tag.Tag)"
+                                                              RouterApi="RouterApi"
                                                               SourceId="inspected.Id" Tag="@tag.Tag"/>
                                 }
                             </li>
@@ -317,8 +393,8 @@
     [Parameter, EditorRequired] public RouterSettingsDto Model { get; set; } = new();
     [Parameter, EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
     [Parameter] public RouterRuleSetIndexResponse? Index { get; set; }
-    [Parameter] public string? IndexError { get; set; }
-    [Parameter] public EventCallback ReloadIndex { get; set; }
+    [Parameter] public IReadOnlySet<Guid> SavedSourceIds { get; set; } = new HashSet<Guid>();
+    [Parameter] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
     [CascadingParameter] private EditContext FormContext { get; set; } = default!;
 
@@ -331,7 +407,8 @@
             new() { Name = "Antifilter", Url = "https://antifilter.download/list/domains.lst", Format = RouterRuleSetSourceFormat.PlainTextList, TagName = "antifilter-domains" }
     ];
 
-    private const string StaleSourceMessage = "Source changed. Save or refresh to update its tags.";
+    private const string StaleSourceMessage = "Source changed. Save settings to update its tags.";
+    private const string StaleTagsMessage = "Cached tags belong to previous settings and are unavailable until this source synchronizes.";
     private static readonly RouterRuleSetIndexResponse EmptyIndex = new();
     private RouterRuleSetSource? _editing;
     private RouterRuleSetSource? _inspecting;
@@ -343,8 +420,76 @@
     private DotNetObjectReference<RouterRuleSetsTab>? _reorderReference;
     private string _filter = string.Empty;
     private string? _expandedTag;
-    private string? _refreshMessage;
     private bool _refreshing;
+    private bool _refreshError;
+    private Guid? _refreshSourceId;
+    private bool HasRefreshableSources => Model.RuleSetSources.Any(source => source.Enabled);
+    private bool HasFailedSources => Index?.Sources.Any(status => status.State == RouterRuleSetSourceSyncState.Failed) == true;
+
+    private string? NodeLabel(Guid? nodeId, string? name)
+    {
+        return !string.IsNullOrWhiteSpace(name) ? name :
+            nodeId is { } id ? Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? id.ToString() : null;
+    }
+
+    private static string LocalTime(DateTimeOffset time)
+    {
+        return time.ToLocalTime().ToString("g");
+    }
+
+    private string StatusDetails(RouterRuleSetSourceStatus? status, bool cache, bool stale, bool staleTags)
+    {
+        if (status is null) return stale ? StaleSourceMessage : "No cached index.";
+        var lines = new List<string>();
+        if (NodeLabel(status.SyncingNodeId, status.SyncingNodeName) is { } syncingNode)
+            lines.Add($"Syncing on {syncingNode}");
+        if (status.LastAttemptAt is { } attempt) lines.Add($"Last attempt: {LocalTime(attempt)}");
+        if (status.LastSyncedAt is { } synced)
+        {
+            var node = NodeLabel(status.LastSucceededNodeId, status.LastSucceededNodeName);
+            lines.Add($"Last successful sync: {LocalTime(synced)}{(node is null ? "" : $" on {node}")}");
+        }
+
+        if (status.NextRetryAt is { } retry) lines.Add($"Next retry: {LocalTime(retry)}");
+        if (status.NodeErrors.Count > 0)
+        {
+            foreach (var failure in status.NodeErrors)
+                lines.Add($"{NodeLabel(failure.NodeId, failure.NodeName)} · {LocalTime(failure.FailedAt)}\n{failure.ErrorDetails}");
+        }
+        else if ((status.ErrorDetails ?? status.Error) is { } details) lines.Add(details);
+
+        lines.Add(staleTags ? StaleTagsMessage : cache ? "Last successful index available." : "No cached index.");
+        return string.Join('\n', lines);
+    }
+
+    private static string FirstErrorLine(string error)
+    {
+        var end = error.AsSpan().IndexOfAny('\r', '\n');
+        return end < 0 ? error : error[..end];
+    }
+
+    private static string StateLabel(RouterRuleSetSourceSyncState? state, bool stale)
+    {
+        return state switch
+        {
+            RouterRuleSetSourceSyncState.Pending => "Waiting for sync…",
+            RouterRuleSetSourceSyncState.Syncing => "Syncing",
+            RouterRuleSetSourceSyncState.Synced => "Synced",
+            RouterRuleSetSourceSyncState.Failed => "Failed",
+            _ => stale ? "Unsaved source changes" : "Not synchronized"
+        };
+    }
+
+    private static string StateClass(RouterRuleSetSourceSyncState? state)
+    {
+        return state switch
+        {
+            RouterRuleSetSourceSyncState.Pending or RouterRuleSetSourceSyncState.Syncing => "bg-info-subtle text-info-emphasis",
+            RouterRuleSetSourceSyncState.Synced => "bg-success-subtle text-success-emphasis",
+            RouterRuleSetSourceSyncState.Failed => "bg-danger-subtle text-danger-emphasis",
+            _ => "bg-secondary-subtle text-secondary-emphasis"
+        };
+    }
 
     private void CloseInspector()
     {
@@ -414,17 +559,18 @@
         return Index?.Sources.FirstOrDefault(status => status.SourceId == source.Id);
     }
 
-    private static bool IsStale(RouterRuleSetSource source, RouterRuleSetSourceStatus? indexed)
+    private static bool IsSyncStale(RouterRuleSetSourceStatus? indexed, string fingerprint)
     {
-        return source.Kind == RouterRuleSetSourceKind.Url && indexed is not null &&
-               indexed.Fingerprint != RouterRuleSetSourceFingerprint.Compute(source);
+        return (indexed?.SyncFingerprint ?? indexed?.Fingerprint) is { } syncFingerprint &&
+               syncFingerprint != fingerprint;
     }
 
-    private static IReadOnlyList<RouterRuleSetTag> GetDisplayTags(RouterRuleSetSource source, RouterRuleSetSourceStatus? indexed)
+    private static IReadOnlyList<RouterRuleSetTag> GetDisplayTags(RouterRuleSetSource source,
+            RouterRuleSetSourceStatus? indexed, string fingerprint)
     {
         if (source.Kind == RouterRuleSetSourceKind.Inline)
             return RouterRuleSetTagResolver.GetInlineTagName(source) is { } tag ? [new RouterRuleSetTag { Tag = tag }] : [];
-        return indexed?.Tags ?? [];
+        return indexed is not null && indexed.Fingerprint == fingerprint ? indexed.Tags : [];
     }
 
     private IReadOnlyList<RouterRuleSetResolvedTag> GetEntries()
@@ -523,19 +669,18 @@
         await NotifyAsync();
     }
 
-    private async Task RefreshAsync()
+    private async Task RefreshAsync(Guid? sourceId = null, bool failedOnly = false)
     {
         _refreshing = true;
-        _refreshMessage = null;
+        _refreshSourceId = sourceId;
+        _refreshError = false;
         try
         {
-            var result = await RouterApi.RefreshRuleSetsAsync();
-            _refreshMessage = $"Refreshed {result.Refreshed}; {result.Failed} failed.";
-            await ReloadIndex.InvokeAsync();
+            await RouterApi.RefreshRuleSetsAsync(new RouterRuleSetRefreshRequest { SourceId = sourceId, FailedOnly = failedOnly });
         }
         catch (ApplicationServiceException)
         {
-            _refreshMessage = "Could not refresh rule-set sources.";
+            _refreshError = true;
         }
         finally
         {

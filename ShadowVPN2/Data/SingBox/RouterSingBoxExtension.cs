@@ -33,6 +33,8 @@ public sealed class RouterSingBoxExtension(
     private string? lastConfigJson;
     private RouterConfiguration? pendingRouter;
 
+    internal bool HasUnavailableRuleSetArtifacts { get; private set; }
+
     public async Task ConfigureAsync(SingBoxContext context, CancellationToken cancellationToken) {
         using var session = documentStore.OpenAsyncSession();
         var global =
@@ -44,10 +46,12 @@ public sealed class RouterSingBoxExtension(
         var router = global.Router;
         var localNodeId = localConfiguration.Value.NodeId;
         var applicableRules = RouterRouteCompiler.ParseApplicableRules(router, localNodeId);
+        HasUnavailableRuleSetArtifacts = false;
         IReadOnlyList<RouterRuntimeRuleSet> ruleSets = [];
         if (applicableRules.Any(item => item.Targets.RuleSetReferences.Count != 0)) {
             ruleSets = await ruleSetSynchronizer.MaterializeAsync(router.RuleSetSources, RuleSetDirectory,
-                applicableRules.SelectMany(item => item.Targets.RuleSetReferences), cancellationToken);
+                applicableRules.SelectMany(item => item.Targets.RuleSetReferences), cancellationToken,
+                () => HasUnavailableRuleSetArtifacts = true);
         }
 
         var localWarpState = warpPoolService.State;

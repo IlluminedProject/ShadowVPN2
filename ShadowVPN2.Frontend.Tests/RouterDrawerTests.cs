@@ -91,7 +91,7 @@ public sealed class RouterDrawerTests {
 
     [Fact]
     public async Task Edited_source_marks_its_index_stale_and_hides_old_tags_from_inspection() {
-        const string staleMessage = "Source changed. Save or refresh to update its tags.";
+        const string staleMessage = "Source changed. Save settings to update its tags.";
         var source = new RouterRuleSetSource {
             Name = "Catalog", Url = "https://github.com/example/catalog", TagPrefix = "geo"
         };
@@ -259,6 +259,24 @@ public sealed class RouterDrawerTests {
     }
 
     [Fact]
+    public async Task Per_source_refresh_becomes_available_after_save_without_waiting_for_index() {
+        await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse());
+        await page.ClickAsync("Rule sets");
+        await page.ClickAsync("Antifilter", tree => tree.Field("router-source-options"));
+        await page.ClickAsync("Done");
+
+        static bool IsRefreshButton(XElement button) {
+            return (string?)button.Attribute("aria-label") == "Refresh antifilter-domains";
+        }
+
+        Assert.DoesNotContain((await page.ReadAsync()).Descendants("button"), IsRefreshButton);
+        await page.SubmitAsync();
+        Assert.Single(Assert.Single(page.SavedSettings).RuleSetSources);
+        var refresh = Assert.Single((await page.ReadAsync()).Descendants("button"), IsRefreshButton);
+        Assert.Null(refresh.Attribute("disabled"));
+    }
+
+    [Fact]
     public async Task Reordering_a_source_changes_priority_without_opening_the_editor() {
         var first = new RouterRuleSetSource
             { Name = "First", Kind = RouterRuleSetSourceKind.Inline, TagName = "office" };
@@ -331,17 +349,33 @@ public sealed class RouterDrawerTests {
         var group = new RouterGroup { Name = "Office failover" };
         var source = new RouterRuleSetSource
             { Name = "Office", Kind = RouterRuleSetSourceKind.Inline, TagName = canonicalTag };
+        var unavailable = new RouterRuleSetSource
+            { Name = "Unavailable", Kind = RouterRuleSetSourceKind.Inline, TagName = "geo:unavailable" };
         var rule = new RouterRule {
-            Name = "Block office rule", TargetsText = "full:example.com\ngeo:office", Networks = [RouterNetwork.Tcp],
+            Name = "Block office rule", TargetsText = "full:example.com\ngeo:office\ngeo:unavailable",
+            Networks = [RouterNetwork.Tcp],
             DestinationPorts = [new RouterDestinationPortRange { From = 8000, To = 8100 }], Protocols = ["tls"],
             Invert = true,
             Route = new RouterRoute { Kind = RouterRouteKind.Block }
         };
+        var index = new RouterRuleSetIndexResponse {
+            Sources = [
+                new RouterRuleSetSourceStatus {
+                    SourceId = source.Id, State = RouterRuleSetSourceSyncState.Synced,
+                    Fingerprint = RouterRuleSetSourceFingerprint.Compute(source)
+                },
+                new RouterRuleSetSourceStatus {
+                    SourceId = unavailable.Id, State = RouterRuleSetSourceSyncState.Synced,
+                    Fingerprint = RouterRuleSetSourceFingerprint.Compute(unavailable)
+                }
+            ],
+            Artifacts = [new RouterRuleSetArtifact { SourceId = source.Id, Tag = canonicalTag }]
+        };
         await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse
-            { Rules = [rule], RuleSetSources = [source], Groups = [group] });
+            { Rules = [rule], RuleSetSources = [source, unavailable], Groups = [group] }, index);
         await page.ClickAsync("Block office rule");
         var drawer = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
-        const string formula = "NOT ((1 rule sets OR 1 targets) AND TCP AND ports 8000-8100 AND tls)";
+        const string formula = "NOT ((2 rule sets OR 1 targets) AND TCP AND ports 8000-8100 AND tls)";
         Assert.Contains(drawer.Descendants("p"), p => p.Value == $"{formula} → Block");
         var preview = Assert.Single(drawer.Descendants("details"),
             details => details.Value.Contains("Compiled sing-box JSON", StringComparison.Ordinal));
@@ -375,6 +409,13 @@ public sealed class RouterDrawerTests {
             .Attribute("for")!.Value;
         await page.ChangeAsync(groupId, group.Id.ToString());
         Assert.Contains((await page.ReadAsync()).Descendants("p"), p => p.Value == $"{formula} → Office failover");
+
+        await page.InputAsync($"rule-{rule.Id}-targets", "full:example.com\ngeo:unavailable");
+        var literalPreview = Assert.Single((await page.ReadAsync()).Descendants("pre"));
+        using var literalJson = JsonDocument.Parse(literalPreview.Value);
+        Assert.False(literalJson.RootElement.TryGetProperty("rule_set", out _));
+        Assert.Equal("example.com",
+            Assert.Single(literalJson.RootElement.GetProperty("domain").EnumerateArray()).GetString());
     }
 }
 

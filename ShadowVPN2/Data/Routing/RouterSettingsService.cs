@@ -32,7 +32,7 @@ public sealed class RouterSettingsService(
     public async Task UpdateAsync(RouterSettingsRequest request, CancellationToken cancellationToken = default) {
         ArgumentNullException.ThrowIfNull(request);
         await validator.ValidateAndThrowAsync(request, cancellationToken);
-        await SynchronizeAsync(false, cancellationToken, ApplyConfiguration);
+        await globalConfigurationService.UpdateAsync(ApplyConfiguration, cancellationToken);
 
         void ApplyConfiguration(EntityGlobalConfiguration configuration) {
             if (request.Router.Enabled) {
@@ -75,24 +75,9 @@ public sealed class RouterSettingsService(
         return ruleSetSynchronizer.GetRuleSetIndexAsync(cancellationToken);
     }
 
-    public Task<RouterRuleSetRefreshResponse> RefreshRuleSetsAsync(CancellationToken cancellationToken = default) {
-        return SynchronizeAsync(true, cancellationToken);
-    }
-
-    public Task<RouterRuleSetRefreshResponse> RefreshStaleRuleSetsAsync(CancellationToken cancellationToken) {
-        return ruleSetSynchronizer.SynchronizeConfigurationAsync(RouterSingBoxExtension.RuleSetDirectory,
-            false, true, cancellationToken);
-    }
-
-    private async Task<RouterRuleSetRefreshResponse> SynchronizeAsync(bool forceRefresh,
-        CancellationToken cancellationToken, Action<EntityGlobalConfiguration>? updateConfiguration = null) {
-        try {
-            return await ruleSetSynchronizer.SynchronizeConfigurationAsync(RouterSingBoxExtension.RuleSetDirectory,
-                forceRefresh, false, cancellationToken, updateConfiguration);
-        }
-        catch (RouterRuleSetSynchronizationException exception) {
-            throw new AppException(StatusCodes.Status400BadRequest, exception.Message, exception);
-        }
+    public Task<RouterRuleSetRefreshResponse> RefreshRuleSetsAsync(RouterRuleSetRefreshRequest request,
+        CancellationToken cancellationToken = default) {
+        return ruleSetSynchronizer.QueueRefreshAsync(request, cancellationToken);
     }
 
     private static string GenerateSecret() {

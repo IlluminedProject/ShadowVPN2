@@ -1,7 +1,10 @@
 using Raven.Client.Documents;
 using Raven.Client.Documents.Changes;
+using Raven.Client.Documents.Session;
+using Raven.Client.Exceptions;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure.Authentication;
+using SessionOptions = Raven.Client.Documents.Session.SessionOptions;
 
 namespace ShadowVPN2.Data;
 
@@ -62,16 +65,23 @@ public class GlobalConfigurationService(IServiceProvider serviceProvider, ILogge
         CancellationToken cancellationToken = default) {
         using var scope = serviceProvider.CreateScope();
         var documentStore = scope.ServiceProvider.GetRequiredService<IDocumentStore>();
-        using var session = documentStore.OpenAsyncSession();
-        var config = await session.LoadAsync<EntityGlobalConfiguration>("GlobalConfiguration", cancellationToken);
+        for (var attempt = 0;; attempt++) {
+            using var session = documentStore.OpenAsyncSession(new SessionOptions {
+                TransactionMode = TransactionMode.ClusterWide
+            });
+            var config = await session.LoadAsync<EntityGlobalConfiguration>(
+                EntityGlobalConfiguration.ConfigurationDocumentId, cancellationToken);
+            if (config is null) {
+                config = new EntityGlobalConfiguration();
+                await session.StoreAsync(config, config.Id, cancellationToken);
+            }
 
-        if (config == null) {
-            config = new EntityGlobalConfiguration();
-            await session.StoreAsync(config, "GlobalConfiguration", cancellationToken);
+            await updateAction(config);
+            try {
+                await session.SaveChangesAsync(cancellationToken);
+                return;
+            }
+            catch (ClusterTransactionConcurrencyException) when (attempt < 4) { }
         }
-
-        await updateAction(config);
-
-        await session.SaveChangesAsync(cancellationToken);
     }
 }

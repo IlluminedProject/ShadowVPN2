@@ -44,36 +44,43 @@
                 </fieldset>
             }
         </section>
-        @{ var targets = RouterRuleTargetParser.Parse(Rule.TargetsText); }
+        @{
+            var targets = RouterRuleTargetParser.Parse(Rule.TargetsText);
+            var issues = _diagnostics.GetIssues(targets).OrderBy(issue => issue.LineNumber).ToArray();
+            var skipsRule = _diagnostics.SkipsRule(targets, issues);
+        }
         <section class="router-rule-drawer__section">
             <label class="form-label mb-0 fw-semibold" for="@($"rule-{Rule.Id}-targets")">Match targets (OR)</label>
             <textarea id="@($"rule-{Rule.Id}-targets")" class="form-control font-monospace" rows="8" wrap="off"
                       @ref="_targetsElement" spellcheck="false" aria-autocomplete="list" aria-expanded="false"
                       aria-controls="@($"rule-{Rule.Id}-suggestions")"
-                      aria-describedby="@($"rule-{Rule.Id}-targets-help")"
+                      aria-invalid="@(issues.Any(issue => !issue.Pending) ? "true" : null)"
+                      aria-describedby="@($"rule-{Rule.Id}-targets-help rule-{Rule.Id}-target-diagnostics")"
                       @bind="Rule.TargetsText" @bind:event="oninput" @bind:after="NotifyChanged"></textarea>
             <ul @ref="_suggestionList" id="@($"rule-{Rule.Id}-suggestions")" class="list-group target-suggestions"
                 role="listbox" aria-label="Target suggestions" hidden></ul>
             <p class="form-text mb-0" id="@($"rule-{Rule.Id}-targets-help")">One target per line. Start a comment with
                 #. For supported tags, append <code>@@attribute</code> or <code>@@!attribute</code>.</p>
-            <div class="target-diagnostics" role="region" aria-label="Target diagnostics" tabindex="0">
+            <div id="@($"rule-{Rule.Id}-target-diagnostics")" class="target-diagnostics" role="region"
+                 aria-label="Target diagnostics" tabindex="0">
                 <p class="small text-body-secondary mb-0">@targets.RuleSetTags.Count rule sets
                     · @targets.DomainSuffixes.Count suffixes · @targets.Domains.Count exact
                     · @targets.DomainKeywords.Count keywords · @targets.DomainRegexes.Count regexes
                     · @targets.DestinationCidrs.Count CIDRs</p>
                 <ValidationMessage For="() => Rule.TargetsText"/>
-                @foreach (var error in targets.Errors)
+                @if (issues.Length > 0)
                 {
-                    <div class="small text-danger">Line @error.LineNumber: @error.Message</div>
-                }
-                @if (HasRuleSetIndex)
-                {
-                    @foreach (var reference in targets.RuleSetReferences)
-                    {
-                        if (!RouterRuleSetTagResolver.TryResolve(RuleSetEntries, reference.Tag, out _, out _, out var error))
+                    <ul class="list-unstyled small mb-0">
+                        @foreach (var issue in issues)
                         {
-                            <div class="small text-warning-emphasis">Line @reference.LineNumber: @error</div>
+                            <li class="@(issue.Pending ? "text-info-emphasis" : "text-danger")">@issue</li>
                         }
+                    </ul>
+                    @if (issues.Any(issue => issue.Unavailable))
+                    {
+                        <p class="small @(issues.Any(issue => issue.Unavailable && !issue.Pending) ? "text-danger" : "text-info-emphasis") mb-0">@(skipsRule
+                                    ? "sing-box skips this rule because it has no available targets."
+                                    : "Unavailable rule-set tags are excluded from sing-box.")</p>
                     }
                 }
             </div>
@@ -124,7 +131,14 @@
         <p class="small mb-2">@Formula(targets)</p>
         <details>
             <summary>Compiled sing-box JSON</summary>
-            <pre><code>@CompiledJson(targets)</code></pre>
+            @if (skipsRule)
+            {
+                <p class="small text-body-secondary mb-0">Rule skipped: no available targets.</p>
+            }
+            else
+            {
+                <pre><code>@CompiledJson(targets)</code></pre>
+            }
         </details>
     </div>
 </RouterDrawer>
@@ -132,8 +146,15 @@
 @code {
     [Parameter][EditorRequired] public RouterRule Rule { get; set; } = new();
     [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
-    [Parameter] public IReadOnlyList<RouterRuleSetResolvedTag> RuleSetEntries { get; set; } = [];
-    [Parameter] public bool HasRuleSetIndex { get; set; }
+    [Parameter] public IReadOnlyList<RouterRuleSetSource> Sources { get; set; } = [];
+    [Parameter] public RouterRuleSetIndexResponse? Index { get; set; }
+    private RouterRuleSetDiagnostics _diagnostics = default!;
+
+    protected override void OnParametersSet()
+    {
+        _diagnostics = new(Sources, Index);
+    }
+
     [Parameter, EditorRequired] public IReadOnlyList<RouterExit> Exits { get; set; } = [];
     [Parameter, EditorRequired] public IReadOnlyList<RouterGroup> Groups { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
@@ -186,7 +207,7 @@
     [JSInvokable]
     public string[][] GetSuggestions(string line)
     {
-        return RouterTargetSuggestions.Find(line, RuleSetEntries)
+        return RouterTargetSuggestions.Find(line, _diagnostics.Entries)
             .Select(item => new[] { item.Text, item.Description }).ToArray();
     }
 
@@ -268,10 +289,7 @@
 
     private string CompiledJson(RouterRuleTargetParseResult targets)
     {
-        var tags = targets.RuleSetTags.Select(tag => RouterRuleSetTagResolver.TryResolve(RuleSetEntries, tag,
-                out var canonical, out _, out _)
-                ? canonical
-                : tag).Select(RouterRuleSetRuntimeTag.FromCanonical).ToList();
+        var tags = _diagnostics.GetAvailableRuntimeTags(targets);
         var outbound = Rule.Route.Kind switch
         {
                 RouterRouteKind.Local => "router-local",

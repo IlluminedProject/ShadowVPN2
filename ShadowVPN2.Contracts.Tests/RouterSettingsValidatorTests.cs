@@ -81,7 +81,7 @@ public sealed class RouterSettingsValidatorTests {
     }
 
     [Fact]
-    public void Reports_line_errors_and_missing_enabled_sources() {
+    public void Reports_syntax_errors_without_rejecting_unavailable_tags() {
         var source = MakeInlineSource();
         source.Enabled = false;
         var request = new RouterSettingsRequest {
@@ -92,11 +92,24 @@ public sealed class RouterSettingsValidatorTests {
             }
         };
 
-        var failures = validator.Validate(request).Errors;
-        Assert.Contains(failures, error => error.PropertyName == "Router.Rules[0].TargetsText" &&
-                                           error.ErrorMessage.StartsWith("Line 1:", StringComparison.Ordinal));
-        Assert.Contains(failures, error => error.PropertyName == "Router.Rules[0].TargetsText" &&
-                                           error.ErrorMessage.StartsWith("Line 2:", StringComparison.Ordinal));
+        var failure = Assert.Single(validator.Validate(request).Errors);
+        Assert.Equal("Router.Rules[0].TargetsText", failure.PropertyName);
+        Assert.StartsWith("Line 2:", failure.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Active_rules_can_reference_tags_without_enabled_sources(bool includeDisabledSource) {
+        var source = MakeInlineSource();
+        source.Enabled = false;
+        var rule = new RouterRule { Name = "Video", Enabled = true, TargetsText = "# note\ngeo:video" };
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                Enabled = true, Rules = [rule], RuleSetSources = includeDisabledSource ? [source] : []
+            }
+        };
+        Assert.Empty(validator.Validate(request).Errors);
     }
 
     [Fact]
