@@ -115,6 +115,7 @@
                     }
                 </nav>
                 <div class="pt-3">
+                    <CascadingValue Value="_names">
                     @switch (_tab)
                     {
                         case RouterTab.Rules:
@@ -123,7 +124,8 @@
                             break;
                         case RouterTab.Exits:
                             <RouterExitsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
-                                            SavedExitIds="_savedExitIds" Changed="MarkDirty"/>
+                                            SavedExitIds="_savedExitIds" ProxiesError="_proxiesError"
+                                            ProxiesChanged="ReloadExternalProxiesAsync" Changed="MarkDirty"/>
                             break;
                         case RouterTab.Groups:
                             <RouterGroupsTab Model="_request.Router" Nodes="_nodes" InvalidGroups="_invalidGroups" Changed="MarkDirty"/>
@@ -139,6 +141,7 @@
                             <RouterSettingsTab Model="_request.Router"/>
                             break;
                     }
+                    </CascadingValue>
                 </div>
                 @if (_editorState.IsDirty)
                 {
@@ -161,6 +164,8 @@
     private RouterSettingsRequest _request = new() { Router = new RouterSettingsDto() };
     private EditContext? _editContext;
     private IReadOnlyList<NodeResponse> _nodes = [];
+    private RouterDisplayNames _names = RouterDisplayNames.Empty;
+    private string? _proxiesError;
     private RouterRuleSetIndexResponse? _ruleSetIndex;
     private string? _indexError;
     private IAsyncDisposable? _indexSubscription;
@@ -232,6 +237,7 @@
             var settings = await settingsTask;
             _request = new RouterSettingsRequest { Router = settings };
             _nodes = await nodesTask;
+            await ReloadExternalProxiesAsync();
             _savedExitIds = settings.Exits.Select(exit => exit.Id).ToHashSet();
             _savedSourceIds = settings.RuleSetSources.Select(source => source.Id).ToHashSet();
             _editContext = new EditContext(_request);
@@ -248,6 +254,21 @@
         finally
         {
             _loading = false;
+        }
+    }
+
+    private async Task ReloadExternalProxiesAsync()
+    {
+        _proxiesError = null;
+        try
+        {
+            _names = new RouterDisplayNames(_nodes, await RouterApi.GetExternalProxiesAsync());
+        }
+        catch (ApplicationServiceException ex)
+        {
+            Logger.LogWarning(ex, "Could not load external proxies");
+            _proxiesError = ex.Message;
+            _names = new RouterDisplayNames(_nodes, _names.Proxies);
         }
     }
 

@@ -1,8 +1,8 @@
 @using ShadowVPN2.Contracts.Geo
 <section aria-label="Router exits">
-    @if (_externalProxiesError is not null)
+    @if (ProxiesError is not null)
     {
-        <div class="alert alert-danger" role="alert">@_externalProxiesError</div>
+        <div class="alert alert-danger" role="alert">@ProxiesError</div>
     }
     <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
         <div>
@@ -20,7 +20,7 @@
             @foreach (var exit in Model.Exits)
             {
                 <tr @key="exit.Id">
-                    <th scope="row">@ExitName(exit)</th>
+                    <th scope="row">@Names.Exit(exit)</th>
                     <td>@ExitKind(exit.Target)</td>
                     <td>@ExitSummary(exit)</td>
                     <td>@ExitUsage(exit)</td>
@@ -34,7 +34,7 @@
 
 @if (_editing is not null)
 {
-    <RouterDrawer @key="_editing.Id" Title="Edit router exit" OnClose="Close" DeleteText="Delete"
+    <RouterDrawer @key="_editing.Id" Title="@Names.Exit(_editing)" OnClose="Close" DeleteText="Delete"
                   OnDelete="() => _pendingDelete = _editing">
         <div class="row g-3">
             <div class="col-md-6 field">
@@ -76,9 +76,9 @@
             else if (_editing.Target is ExternalProxyExitTarget external)
             {
                 <div class="col-12">
-                    <ExternalProxyExitEditor Target="external" Nodes="Nodes" Proxies="_externalProxies"
+                    <ExternalProxyExitEditor Target="external" Nodes="Nodes" Proxies="Names.Proxies"
                                              RouterApi="RouterApi"
-                                             OnProxiesChanged="ReloadExternalProxiesAsync" Changed="Notify"/>
+                                             OnProxiesChanged="ProxiesChanged" Changed="Notify"/>
                 </div>
             }
             else if (_editing.Target is LocalDirectExitTarget direct)
@@ -119,26 +119,9 @@
 
     private RouterExit? _editing;
     private RouterExit? _pendingDelete;
-    private IReadOnlyList<ExternalProxySummaryResponse> _externalProxies = [];
-    private string? _externalProxiesError;
-
-    protected override async Task OnInitializedAsync()
-    {
-        await ReloadExternalProxiesAsync();
-    }
-
-    private async Task ReloadExternalProxiesAsync()
-    {
-        _externalProxiesError = null;
-        try
-        {
-            _externalProxies = await RouterApi.GetExternalProxiesAsync();
-        }
-        catch (ApplicationServiceException ex)
-        {
-            _externalProxiesError = ex.Message;
-        }
-    }
+    [CascadingParameter] private RouterDisplayNames Names { get; set; } = RouterDisplayNames.Empty;
+    [Parameter] public string? ProxiesError { get; set; }
+    [Parameter] public EventCallback ProxiesChanged { get; set; }
 
     private void Add()
     {
@@ -162,19 +145,6 @@
         Notify();
     }
 
-    public string ExitName(RouterExit exit) => !string.IsNullOrWhiteSpace(exit.Name)
-        ? exit.Name
-        : exit.Target switch
-        {
-            LocalDirectExitTarget => "Local direct",
-            LocalWarpExitTarget => "Local WARP pool",
-            ExternalProxyExitTarget target => _externalProxies.FirstOrDefault(item => item.Id == target.ExternalProxyId) is { } proxy
-                ? $"{proxy.Name} ({proxy.Protocol})"
-                : "External proxy",
-            NodeExitTarget node => NodeName(node.NodeId),
-            _ => "Exit"
-        };
-
     private static string ExitKind(RouterExitTarget target) => target switch
     {
             LocalDirectExitTarget => "Local direct",
@@ -194,8 +164,7 @@
 
     private string ExternalProxySummary(ExternalProxyExitTarget target)
     {
-        var proxy = _externalProxies.FirstOrDefault(item => item.Id == target.ExternalProxyId);
-        var name = proxy is null ? "No proxy selected" : $"{proxy.Name} ({proxy.Protocol})";
+        var name = Names.ExternalProxy(target.ExternalProxyId) ?? "No proxy selected";
         var scope = target.NodeScope switch
         {
                 RouterRuleNodeScope.Include => $"Include ({target.NodeIds.Count})",

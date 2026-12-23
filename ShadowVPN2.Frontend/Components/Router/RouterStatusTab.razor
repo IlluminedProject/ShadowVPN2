@@ -211,25 +211,20 @@
         }
     }
 
+    [CascadingParameter] private RouterDisplayNames Names { get; set; } = RouterDisplayNames.Empty;
+
     private string ExitName(Guid exitId)
     {
-        var exit = Model.Exits.FirstOrDefault(exit => exit.Id == exitId);
-        if (exit is null) return exitId.ToString();
-        if (!string.IsNullOrWhiteSpace(exit.Name)) return exit.Name;
-        return exit.Target is NodeExitTarget target
-            ? Nodes.FirstOrDefault(node => node.NodeId == target.NodeId)?.Name ?? "Node exit"
-            : exit.Target switch
-            {
-                LocalDirectExitTarget => "Local direct",
-                LocalWarpExitTarget => "Local WARP pool",
-                ExternalProxyExitTarget => "External proxy",
-                _ => "Exit"
-            };
+        return Model.Exits.FirstOrDefault(exit => exit.Id == exitId) is { } exit
+            ? Names.Exit(exit)
+            : exitId.ToString();
     }
 
     private string RuleName(Guid ruleId)
     {
-        return Model.Rules.FirstOrDefault(rule => rule.Id == ruleId)?.Name ?? ruleId.ToString();
+        return Model.Rules.FirstOrDefault(rule => rule.Id == ruleId) is { } rule
+            ? RouterDisplayNames.Rule(rule)
+            : ruleId.ToString();
     }
 
     private string DefaultRouteName()

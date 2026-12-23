@@ -49,7 +49,6 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleFor(x => x.Router.Rules).NotNull().WithMessage("Rules collection is required");
             RuleForEach(x => x.Router.Rules).NotNull().WithMessage("Rule entries cannot be null").ChildRules(rule => {
                 rule.RuleFor(x => x.Id).NotEmpty();
-                rule.RuleFor(x => x.Name).NotEmpty();
                 rule.RuleFor(x => x.NodeScope).IsInEnum().WithMessage("Rule node scope is invalid");
                 rule.RuleFor(x => x.NodeIds).Must((item, ids) => item.NodeScope switch {
                     RouterRuleNodeScope.All => ids is null || ids.Count == 0,

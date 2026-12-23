@@ -46,7 +46,7 @@
                             @if (_selectedNodeId is null)
                             {
                                 <button type="button" class="router-rule-row__handle" data-reorder-handle
-                                        aria-label="Reorder @rule.Name"
+                                        aria-label="Reorder @RouterDisplayNames.Rule(rule)"
                                         title="Drag to reorder. Use Up or Down arrow keys while focused.">
                                     <span aria-hidden="true">⠿</span>
                                 </button>
@@ -56,13 +56,14 @@
                             <div class="form-check form-switch router-rule-row__toggle">
                                 <InputCheckbox id="@($"rule-{rule.Id}-enabled")" class="form-check-input"
                                                @bind-Value="rule.Enabled" @bind-Value:after="NotifyChanged" />
-                                <label class="visually-hidden" for="@($"rule-{rule.Id}-enabled")">Enable @rule.Name</label>
+                                <label class="visually-hidden"
+                                       for="@($"rule-{rule.Id}-enabled")">Enable @RouterDisplayNames.Rule(rule)</label>
                             </div>
                         </td>
                         <td class="router-rule-row__content-cell">
                             <button type="button" class="router-rule-row__content" @onclick="() => OpenRule(rule)"
                                     title="@tooltip">
-                                <span class="router-rule-row__name">@rule.Name</span>
+                                <span class="router-rule-row__name">@RouterDisplayNames.Rule(rule)</span>
                                 <span class="router-rule-row__badges">
                                     <span class="badge text-bg-secondary">@ScopeLabel(rule)</span>
                                     @foreach (var condition in ConditionBadges(rule, targets))
@@ -89,7 +90,8 @@
                             </button>
                         </td>
                         <td class="router-rule-row__action-cell">
-                            <button type="button" class="btn btn-sm btn-outline-danger" aria-label="Delete @rule.Name"
+                            <button type="button" class="btn btn-sm btn-outline-danger"
+                                    aria-label="Delete @RouterDisplayNames.Rule(rule)"
                                     @onclick="() => _pendingDelete = rule">Delete</button>
                         </td>
                     </tr>
@@ -130,7 +132,8 @@
 @if (_editingDefault is not null)
 {
     <RouterDrawer Title="@DefaultDrawerTitle" OnClose="CloseDefaultDrawer">
-        <RouterRouteEditor Route="_editingDefault" Exits="Model.Exits" Groups="Model.Groups" Nodes="Nodes" Changed="NotifyChanged" Label="Default route" />
+        <RouterRouteEditor Route="_editingDefault" Exits="Model.Exits" Groups="Model.Groups" Changed="NotifyChanged"
+                           Label="Default route"/>
     </RouterDrawer>
 }
 
@@ -196,7 +199,6 @@
     {
         var rule = new RouterRule
         {
-            Name = $"Rule {Model.Rules.Count + 1}",
             Enabled = true,
             Route = new RouterRoute()
         };
@@ -282,30 +284,12 @@
         if (rule.Invert) yield return "Inverted";
     }
 
-    private string RouteLabel(RouterRoute route) => route.Kind switch
+    [CascadingParameter] private RouterDisplayNames Names { get; set; } = RouterDisplayNames.Empty;
+
+    private string RouteLabel(RouterRoute route)
     {
-        RouterRouteKind.Exit => Model.Exits.FirstOrDefault(exit => exit.Id == route.TargetId) is { } exit ? $"Exit · {ExitName(exit)}" : "Exit",
-        RouterRouteKind.Group => Model.Groups.FirstOrDefault(group => group.Id == route.TargetId) is { } group ? $"Group · {GroupName(group)}" : "Group",
-        RouterRouteKind.Local => "Local",
-        RouterRouteKind.Block => "Block",
-        _ => route.Kind.ToString()
-    };
-
-    private string ExitName(RouterExit exit) => !string.IsNullOrWhiteSpace(exit.Name)
-        ? exit.Name
-        : exit.Target is NodeExitTarget target
-            ? NodeName(target.NodeId)
-            : exit.Target switch
-            {
-                LocalDirectExitTarget => "Local direct",
-                LocalWarpExitTarget => "Local WARP pool",
-                ExternalProxyExitTarget => "External proxy",
-                _ => "Exit"
-            };
-
-    private string GroupName(RouterGroup group) => !string.IsNullOrWhiteSpace(group.Name)
-        ? group.Name
-        : $"Group ({string.Join(", ", group.ExitIds.Select(id => Model.Exits.FirstOrDefault(exit => exit.Id == id)).Where(exit => exit is not null).Select(exit => ExitName(exit!)))})";
+        return Names.Route(route, Model.Exits, Model.Groups);
+    }
 
     private string NodeName(Guid nodeId) => Nodes.FirstOrDefault(node => node.NodeId == nodeId)?.Name ?? nodeId.ToString();
 

@@ -7,6 +7,33 @@ namespace ShadowVPN2.Frontend.Tests;
 
 public sealed class RouterDrawerTests {
     [Fact]
+    public async Task Unnamed_proxy_exit_uses_the_same_label_in_routes_exits_and_group_members() {
+        var proxy = new ExternalProxySummaryResponse { Id = Guid.NewGuid(), Name = "West", Protocol = "socks" };
+        var exit = new RouterExit { Name = " ", Target = new ExternalProxyExitTarget { ExternalProxyId = proxy.Id } };
+        var group = new RouterGroup { ExitIds = [exit.Id] };
+        var rule = new RouterRule {
+            TargetsText = "# comment\nfull:example.com",
+            Route = new RouterRoute { Kind = RouterRouteKind.Exit, TargetId = exit.Id }
+        };
+        await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse {
+            Rules = [rule], Exits = [exit], Groups = [group]
+        }, proxies: [proxy]);
+
+        const string label = "West (socks)";
+        Assert.Contains(label, (await page.ReadAsync()).Value);
+        await page.ClickAsync("full:example.com");
+        var drawer = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
+        Assert.Contains(drawer.Descendants("option"), option => option.Value == label);
+        Assert.Contains($"→ {label}", drawer.Value);
+        await page.ClickAsync("Done");
+
+        await page.ClickAsync("Exits");
+        Assert.Contains((await page.ReadAsync()).Descendants("th"), cell => cell.Value == label);
+        await page.ClickAsync("Groups");
+        Assert.Contains((await page.ReadAsync()).Descendants("th"), cell => cell.Value == $"Group ({label})");
+    }
+
+    [Fact]
     public async Task Protocol_picker_searches_selects_removes_and_saves_multiple_protocols() {
         var rule = new RouterRule {
             Name = "Traffic", Enabled = true, TargetsText = "example.com", Protocols = ["tls"]

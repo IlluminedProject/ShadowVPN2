@@ -3,7 +3,7 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 
-<RouterDrawer Title="@(string.IsNullOrWhiteSpace(Rule.Name) ? "Routing rule" : Rule.Name)"
+<RouterDrawer Title="@RouterDisplayNames.Rule(Rule)"
               DeleteText="Delete rule"
               DeleteDisabled="_portError"
               OnDelete="DeleteRequested"
@@ -12,7 +12,6 @@
         <div class="field">
             <label class="form-label" for="@($"rule-{Rule.Id}-name")">Name</label>
             <InputText id="@($"rule-{Rule.Id}-name")" class="form-control" @bind-Value="Rule.Name" @bind-Value:after="NotifyChanged" />
-            <ValidationMessage For="() => Rule.Name" />
         </div>
         <div class="form-check form-switch">
             <InputCheckbox id="@($"rule-{Rule.Id}-drawer-enabled")" class="form-check-input" @bind-Value="Rule.Enabled" @bind-Value:after="NotifyChanged" />
@@ -126,7 +125,7 @@
         </details>
         <section class="router-rule-drawer__section" aria-labelledby="@($"rule-{Rule.Id}-route-title")">
             <h3 class="h6" id="@($"rule-{Rule.Id}-route-title")">Route</h3>
-            <RouterRouteEditor Route="Rule.Route" Exits="Exits" Groups="Groups" Nodes="Nodes" Changed="Changed" Label="Rule route" />
+            <RouterRouteEditor Route="Rule.Route" Exits="Exits" Groups="Groups" Changed="Changed" Label="Rule route"/>
         </section>
         <p class="small mb-2">@Formula(targets)</p>
         <details>
@@ -277,14 +276,11 @@
         return $"{match} → {RouteLabel()}";
     }
 
+    [CascadingParameter] private RouterDisplayNames Names { get; set; } = RouterDisplayNames.Empty;
+
     private string RouteLabel()
     {
-        return Rule.Route.Kind switch
-        {
-            RouterRouteKind.Exit => Exits.FirstOrDefault(exit => exit.Id == Rule.Route.TargetId)?.Name ?? "Exit",
-            RouterRouteKind.Group => Groups.FirstOrDefault(group => group.Id == Rule.Route.TargetId)?.Name ?? "Group",
-            _ => Rule.Route.Kind.ToString()
-        };
+        return Names.Route(Rule.Route, Exits, Groups);
     }
 
     private string CompiledJson(RouterRuleTargetParseResult targets)

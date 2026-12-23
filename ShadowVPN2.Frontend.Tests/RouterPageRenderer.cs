@@ -32,10 +32,12 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
     }
 
     public static async Task<RouterPageRenderer> OpenAsync(RouterSettingsResponse settings,
-        RouterRuleSetIndexResponse? index = null, bool failIndexLoad = false) {
+        RouterRuleSetIndexResponse? index = null, bool failIndexLoad = false,
+        IReadOnlyList<ExternalProxySummaryResponse>? proxies = null) {
         var service = DispatchProxy.Create<IRouterApplicationService, RouterApi>();
         var api = (RouterApi)service;
         api.Settings = settings;
+        api.Proxies = proxies ?? [];
         api.Index = failIndexLoad ? null : index ?? new RouterRuleSetIndexResponse();
         var provider = new ServiceCollection().AddLogging()
             .AddSingleton<IErrorBoundaryLogger, TestErrorLogger>()
@@ -239,6 +241,7 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
     public class RouterApi : DispatchProxy {
         public RouterSettingsResponse Settings { get; set; } = default!;
         public RouterRuleSetIndexResponse? Index { get; set; }
+        public IReadOnlyList<ExternalProxySummaryResponse> Proxies { get; set; } = [];
         public List<RouterSettingsDto> Saves { get; } = [];
         public List<RouterRuleSetRefreshRequest> Refreshes { get; } = [];
 
@@ -246,6 +249,7 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
             return targetMethod?.Name switch {
                 nameof(IRouterApplicationService.GetSettingsAsync) => Task.FromResult(Settings),
                 nameof(IRouterApplicationService.GetNodesAsync) => Task.FromResult<IReadOnlyList<NodeResponse>>([]),
+                nameof(IRouterApplicationService.GetExternalProxiesAsync) => Task.FromResult(Proxies),
                 nameof(IRouterApplicationService.GetRuleSetIndexAsync) => Index is { } index
                     ? Task.FromResult(index)
                     : Task.FromException<RouterRuleSetIndexResponse>(
