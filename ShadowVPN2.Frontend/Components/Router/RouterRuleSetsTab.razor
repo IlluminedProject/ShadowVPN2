@@ -419,6 +419,7 @@
     private ElementReference _inlineSuggestionList;
     private IJSObjectReference? _inlineSuggestionsModule;
     private DotNetObjectReference<RouterRuleSetsTab>? _inlineSuggestionsReference;
+    private bool _inlineSuggestionsAttached;
     private RouterRuleSetSource? _inspecting;
     private RouterRuleSetSource? _pendingDelete;
     private const string DropdownId = "router-source-dropdown";
@@ -616,11 +617,22 @@
     {
         _dropdownModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/js/dropdown.js");
         await _dropdownModule.InvokeVoidAsync("initialize", DropdownId);
-        if (!firstRender) return;
 
-        _inlineSuggestionsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterRuleDrawer.razor.js");
-        _inlineSuggestionsReference = DotNetObjectReference.Create(this);
-        await _inlineSuggestionsModule.InvokeVoidAsync("attach", _inlineContentElement, _inlineSuggestionList, _inlineSuggestionsReference);
+        if (_inlineSuggestionsAttached && _editing is null)
+        {
+            await _inlineSuggestionsModule!.InvokeVoidAsync("dispose", _inlineContentElement);
+            _inlineSuggestionsAttached = false;
+        }
+
+        if (_editing?.Kind == RouterRuleSetSourceKind.Inline && !_inlineSuggestionsAttached)
+        {
+            _inlineSuggestionsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterRuleDrawer.razor.js");
+            _inlineSuggestionsReference ??= DotNetObjectReference.Create(this);
+            await _inlineSuggestionsModule.InvokeVoidAsync("attach", _inlineContentElement, _inlineSuggestionList, _inlineSuggestionsReference);
+            _inlineSuggestionsAttached = true;
+        }
+
+        if (!firstRender) return;
 
         _reorderModule = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterRulesTab.razor.js");
         _reorderReference = DotNetObjectReference.Create(this);
@@ -639,7 +651,8 @@
 
             if (_inlineSuggestionsModule is not null)
             {
-                await _inlineSuggestionsModule.InvokeVoidAsync("dispose", _inlineContentElement);
+                if (_inlineSuggestionsAttached)
+                    await _inlineSuggestionsModule.InvokeVoidAsync("dispose", _inlineContentElement);
                 await _inlineSuggestionsModule.DisposeAsync();
             }
 
