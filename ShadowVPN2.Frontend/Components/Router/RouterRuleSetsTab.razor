@@ -362,10 +362,14 @@
                 <div>
                     <label class="form-label" for="router-source-inline">List contents</label>
                     <textarea id="router-source-inline" class="form-control font-monospace" rows="8" spellcheck="false"
+                              @ref="_inlineContentElement" aria-autocomplete="list" aria-expanded="false"
+                              aria-controls="router-source-inline-suggestions"
                               @bind="sourceToEdit.InlineContent" @bind:event="oninput"
                               @bind:after="() => FormContext.NotifyFieldChanged(contentField)"
                               aria-describedby="router-source-inline-help"
                               aria-invalid="@(parsed.Errors.Count > 0 ? "true" : "false")"></textarea>
+                    <ul @ref="_inlineSuggestionList" id="router-source-inline-suggestions"
+                        class="list-group target-suggestions" role="listbox" aria-label="Rule suggestions" hidden></ul>
                     <div class="form-text" id="router-source-inline-help">One domain, address, CIDR, or hosts entry per
                         line. Use # for comments.
                     </div>
@@ -411,6 +415,10 @@
     private const string StaleTagsMessage = "Cached tags belong to previous settings and are unavailable until this source synchronizes.";
     private static readonly RouterRuleSetIndexResponse EmptyIndex = new();
     private RouterRuleSetSource? _editing;
+    private ElementReference _inlineContentElement;
+    private ElementReference _inlineSuggestionList;
+    private IJSObjectReference? _inlineSuggestionsModule;
+    private DotNetObjectReference<RouterRuleSetsTab>? _inlineSuggestionsReference;
     private RouterRuleSetSource? _inspecting;
     private RouterRuleSetSource? _pendingDelete;
     private const string DropdownId = "router-source-dropdown";
@@ -549,6 +557,26 @@
                 .Select(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.' ? character : '-')).Trim('.');
     }
 
+    [JSInvokable]
+    public string[][] GetSuggestions(string line)
+    {
+        var value = line.Trim();
+        if (value.Length == 0 || value[0] == '#') return [];
+        return Model.RuleSetSources
+            .Where(source => source.Kind == RouterRuleSetSourceKind.Inline)
+            .SelectMany(source =>
+            {
+                var parsed = RouterPlainTextRuleSetParser.Parse(source.InlineContent);
+                return parsed.Domains.Concat(parsed.DomainSuffixes).Concat(parsed.DestinationCidrs);
+            })
+            .Where(target => target.StartsWith(value, StringComparison.OrdinalIgnoreCase) &&
+                             !target.Equals(value, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .Select(target => new[] { target, "Custom rule-set entry" })
+            .ToArray();
+    }
+
     private Task NotifyAsync()
     {
         return Changed.InvokeAsync();
@@ -590,6 +618,10 @@
         await _dropdownModule.InvokeVoidAsync("initialize", DropdownId);
         if (!firstRender) return;
 
+        _inlineSuggestionsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterRuleDrawer.razor.js");
+        _inlineSuggestionsReference = DotNetObjectReference.Create(this);
+        await _inlineSuggestionsModule.InvokeVoidAsync("attach", _inlineContentElement, _inlineSuggestionList, _inlineSuggestionsReference);
+
         _reorderModule = await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterRulesTab.razor.js");
         _reorderReference = DotNetObjectReference.Create(this);
         await _reorderModule.InvokeVoidAsync("attach", _listElement, _reorderReference);
@@ -605,6 +637,12 @@
                 await _dropdownModule.DisposeAsync();
             }
 
+            if (_inlineSuggestionsModule is not null)
+            {
+                await _inlineSuggestionsModule.InvokeVoidAsync("dispose", _inlineContentElement);
+                await _inlineSuggestionsModule.DisposeAsync();
+            }
+
             if (_reorderModule is not null)
             {
                 await _reorderModule.InvokeVoidAsync("dispose", _listElement);
@@ -616,6 +654,7 @@
         }
         finally
         {
+            _inlineSuggestionsReference?.Dispose();
             _reorderReference?.Dispose();
         }
     }
