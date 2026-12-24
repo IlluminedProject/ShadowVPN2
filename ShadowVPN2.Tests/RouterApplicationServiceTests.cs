@@ -364,7 +364,7 @@ public sealed class RouterApplicationServiceTests {
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) {
             switch (targetMethod?.Name) {
-                case "ForDocument" when args?[0] as string == EntityRouterRuleSetIndex.DocumentId:
+                case "ForDocument" when args is [string id] && id == EntityRouterRuleSetIndex.DocumentId:
                     return Watch;
                 case "EnsureConnectedNow":
                     return Connection ?? Task.FromResult((IDatabaseChanges)this);

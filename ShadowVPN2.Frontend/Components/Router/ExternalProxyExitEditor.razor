@@ -6,16 +6,14 @@
         <div class="d-flex flex-wrap gap-2 align-items-center">
             <span>@Target.Protocol · @Target.Endpoint</span>
             <AuthorizeView Policy="Settings.Manage" Context="manageAuth">
-                <button type="button" class="btn btn-outline-secondary" @onclick="() => _replacing = true">Replace
-                    proxy
-                </button>
+                <button type="button" class="btn btn-outline-secondary"
+                        @onclick="() => _replacing = true">@("Replace proxy")</button>
             </AuthorizeView>
             <AuthorizeView Policy="Settings.ViewSecrets" Context="secretAuth">
                 @if (_secret is null)
                 {
                     <button type="button" class="btn btn-outline-secondary" disabled="@_loadingSecret"
-                            @onclick="ShowSecretAsync">Show secret
-                    </button>
+                            @onclick="ShowSecretAsync">@("Show secret")</button>
                 }
                 else
                 {
