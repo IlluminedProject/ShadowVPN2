@@ -127,13 +127,13 @@
         }
         finally
         {
-            if (request == st) ingSecret = false;
+            if (request == _secretRequest) _loadingSecret = false;
         }
     }
 
-    pc stFormatJson(string outbound)
+    private static string FormatJson(string outbound)
     {
-        using var json = JsonDocument.nd);
+        using var json = JsonDocument.Parse(outbound);
         return JsonSerializer.Serialize(json.RootElement, IndentedJson);
     }
 
