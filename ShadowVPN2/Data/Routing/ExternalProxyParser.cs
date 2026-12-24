@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ShadowVPN2.Contracts.Routing;
+using ShadowVPN2.Exceptions;
 
 namespace ShadowVPN2.Data.Routing;
 
@@ -105,6 +107,37 @@ public static class ExternalProxyParser {
         if (candidates.Count == 0)
             throw new ArgumentException("No valid proxy outbounds were found in the supplied configuration.", "input");
         return new ExternalProxyParseResult(resultFormat, candidates, warnings.Distinct().ToArray());
+    }
+
+    internal static IReadOnlyList<ExternalProxyCandidateResponse> ParseCandidates(string input) {
+        try {
+            return Parse(input).Candidates.Select(candidate => {
+                var normalized = NormalizeOutbound(candidate.OutboundJson);
+                return new ExternalProxyCandidateResponse(candidate.SuggestedName, normalized.Protocol,
+                    Endpoint(normalized), normalized.OutboundJson);
+            }).ToArray();
+        }
+        catch (Exception exception) when (exception is ArgumentException or JsonException or InvalidOperationException
+                                              or FormatException) {
+            throw new AppException(StatusCodes.Status400BadRequest, "Invalid external proxy input.");
+        }
+    }
+
+    internal static ParsedExternalProxyCandidate NormalizeOutbound(string input) {
+        var node = JsonNode.Parse(input) as JsonObject;
+        if (node is null || node["type"] is not JsonValue typeValue ||
+            !typeValue.TryGetValue<string>(out var type) || !SingBoxTypes.Contains(type) ||
+            node["server"] is not JsonValue serverValue || !serverValue.TryGetValue<string>(out var server) ||
+            string.IsNullOrWhiteSpace(server) || node["server_port"] is not JsonValue portValue ||
+            !portValue.TryGetValue<int>(out var port) || port is < 1 or > 65535)
+            throw InvalidInput();
+        node["type"] = type.ToLowerInvariant();
+        return ConvertSingBox(node, null);
+    }
+
+    internal static string Endpoint(ParsedExternalProxyCandidate candidate) {
+        return
+            $"{(candidate.Server?.Contains(':') == true ? $"[{candidate.Server.Trim('[', ']')}]" : candidate.Server)}:{candidate.ServerPort}";
     }
 
     private static ParsedExternalProxyCandidate ConvertSingBox(JsonObject source, string? fallbackName) {

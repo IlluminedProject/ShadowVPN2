@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Data.Routing;
+using ShadowVPN2.Exceptions;
 using ShadowVPN2.Infrastructure.Authentication;
 
 namespace ShadowVPN2.Controllers;
@@ -14,10 +15,19 @@ namespace ShadowVPN2.Controllers;
 public sealed class RouterController(
     RouterSettingsService routerSettingsService,
     NodeWarpPoolService warpPoolService,
-    ExternalProxyService externalProxyService) : ControllerBase {
+    IAuthorizationService authorization) : ControllerBase {
     [HttpGet]
-    public Task<RouterSettingsResponse> Get(CancellationToken cancellationToken) =>
-        routerSettingsService.GetAsync(cancellationToken);
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<RouterSettingsResponse> Get(CancellationToken cancellationToken,
+        [FromQuery] bool includeSecrets = false) {
+        if (includeSecrets &&
+            !(await authorization.AuthorizeAsync(User, AppPermissions.Settings.ViewSecrets)).Succeeded) {
+            throw new AppException(StatusCodes.Status403Forbidden,
+                "Viewing proxy secrets requires Settings.ViewSecrets.");
+        }
+
+        return await routerSettingsService.GetAsync(cancellationToken, includeSecrets);
+    }
 
     [HttpPut]
     [Authorize(Policy = AppPermissions.Settings.Manage)]
@@ -48,35 +58,19 @@ public sealed class RouterController(
         return warpPoolService.ImportAccountAsync(nodeId, request.Name, request.AccountJson, ct);
     }
 
-    [HttpGet("external-proxies")]
-    public Task<IReadOnlyList<ExternalProxySummaryResponse>> GetExternalProxies(CancellationToken ct) {
-        return externalProxyService.ListAsync(ct);
+    [HttpPost("external-proxies/parse")]
+    [Authorize(Policy = AppPermissions.Settings.Manage)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public IReadOnlyList<ExternalProxyCandidateResponse> ParseExternalProxies(
+        [FromBody] ExternalProxyParseRequest request) {
+        return ExternalProxyParser.ParseCandidates(request.Input);
     }
 
-    [HttpPost("external-proxies/preview")]
-    [Authorize(Policy = AppPermissions.Settings.Manage)]
-    public ExternalProxyPreviewResponse PreviewExternalProxy([FromBody] ExternalProxyPreviewRequest request) {
-        return externalProxyService.Preview(request);
-    }
-
-    [HttpPost("external-proxies/import")]
-    [Authorize(Policy = AppPermissions.Settings.Manage)]
-    public Task<ExternalProxySummaryResponse> ImportExternalProxy([FromBody] ExternalProxyImportRequest request,
-        CancellationToken ct) {
-        return externalProxyService.ImportAsync(request, ct);
-    }
-
-    [HttpPut("external-proxies/{id:guid}/reimport")]
-    [Authorize(Policy = AppPermissions.Settings.Manage)]
-    public Task<ExternalProxySummaryResponse> ReimportExternalProxy(Guid id,
-        [FromBody] ExternalProxyImportRequest request, CancellationToken ct) {
-        return externalProxyService.ReimportAsync(id, request, ct);
-    }
-
-    [HttpDelete("external-proxies/{id:guid}")]
-    [Authorize(Policy = AppPermissions.Settings.Manage)]
-    public Task DeleteExternalProxy(Guid id, CancellationToken ct) {
-        return externalProxyService.DeleteAsync(id, ct);
+    [HttpGet("exits/{exitId:guid}/secret")]
+    [Authorize(Policy = AppPermissions.Settings.ViewSecrets)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ExternalProxySecretResponse> GetExternalProxySecret(Guid exitId, CancellationToken ct) {
+        return routerSettingsService.GetExternalProxySecretAsync(exitId, ct);
     }
 
     [HttpGet("rulesets/{sourceId:guid}/tag")]

@@ -59,12 +59,12 @@ public sealed class RouterRuntimeServiceTests {
         };
         router.DefaultRoute.TargetId = router.Exits[0].Id;
         var compilation = new RouterRouteCompiler().Compile(router, local.NodeId, [local],
-            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy>(), null,
+            new Dictionary<Guid, EntityWarpAccount>(), null,
             "relay", "password", 1080, "secret", _ => null, []);
         using var runtime = CreateRuntime(local.NodeId, api.Endpoint);
         await using var extension = new RouterSingBoxExtension(null!, Options.Create(new LocalConfiguration {
             NodeId = local.NodeId
-        }), api.Endpoint, new RouterRouteCompiler(), runtime, null!, null!, null!, null!);
+        }), api.Endpoint, new RouterRouteCompiler(), runtime, null!, null!, null!);
         using var client = new SingBoxRuntimeClient(api.Endpoint, NullLogger<SingBoxRuntimeClient>.Instance);
 
         await extension.HydrateRuntimeAsync(client, compilation, router, "topology", timeout.Token);
@@ -176,7 +176,7 @@ public sealed class RouterRuntimeServiceTests {
         var options = Options.Create(new LocalConfiguration { NodeId = localNodeId });
         using var runtime = CreateRuntime(localNodeId, api.Endpoint);
         await using var extension = new RouterSingBoxExtension(null!, options, api.Endpoint, new RouterRouteCompiler(),
-            runtime, null!, null!, null!, null!);
+            runtime, null!, null!, null!);
         using var client = new SingBoxRuntimeClient(api.Endpoint, NullLogger<SingBoxRuntimeClient>.Instance);
 
         await extension.HydrateRuntimeAsync(client, compilation, config, "topology", ct);
@@ -199,7 +199,7 @@ public sealed class RouterRuntimeServiceTests {
     private static RouterSingBoxExtension CreateExtension(EntityClusterNode local, SingBoxRuntimeEndpoint endpoint,
         RouterRouteCompiler compiler) {
         return new RouterSingBoxExtension(null!, Options.Create(new LocalConfiguration { NodeId = local.NodeId }),
-            endpoint, compiler, CreateRuntime(local.NodeId, endpoint), null!, null!, null!, null!);
+            endpoint, compiler, CreateRuntime(local.NodeId, endpoint), null!, null!, null!);
     }
 
     private static RouterCompilation Compile(RouterConfiguration router, EntityClusterNode local,
@@ -216,8 +216,8 @@ public sealed class RouterRuntimeServiceTests {
             }
         }
 
-        return compiler.Compile(router, local.NodeId, [local], accounts, new Dictionary<Guid, EntityExternalProxy>(),
-            warpState, "relay", "password", endpoint.ProbePort, endpoint.Secret, _ => null, []);
+        return compiler.Compile(router, local.NodeId, [local], accounts, warpState, "relay", "password",
+            endpoint.ProbePort, endpoint.Secret, _ => null, []);
     }
 
     private static NodeWarpState WarpState(string tag) {
@@ -278,7 +278,7 @@ public sealed class RouterRuntimeServiceTests {
         }
 
         var compilation = new RouterRouteCompiler().Compile(config, local.NodeId, [local],
-            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy>(), null,
+            new Dictionary<Guid, EntityWarpAccount>(), null,
             "relay", "password", 1080, "secret", _ => null, []);
         return (config, compilation, local.NodeId);
     }

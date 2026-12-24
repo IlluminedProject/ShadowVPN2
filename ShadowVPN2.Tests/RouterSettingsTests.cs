@@ -12,6 +12,7 @@ using ShadowVPN2.Data.Routing;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Entities.Routing;
+using ShadowVPN2.Exceptions;
 using ShadowVPN2.Infrastructure.Configurations;
 using Xunit;
 
@@ -43,7 +44,7 @@ public sealed class RouterSettingsTests {
         var validator = new RouterSettingsValidator();
         var nodeA = Guid.NewGuid();
         var nodeB = Guid.NewGuid();
-        var target = new ExternalProxyExitTarget { ExternalProxyId = Guid.NewGuid() };
+        var target = new ExternalProxyExitTarget { HasSecret = true };
 
         AssertExternalProxyTargetValid(validator, target);
         target.NodeScope = RouterRuleNodeScope.Include;
@@ -52,9 +53,9 @@ public sealed class RouterSettingsTests {
         target.NodeScope = RouterRuleNodeScope.Exclude;
         AssertExternalProxyTargetValid(validator, target);
 
-        target.ExternalProxyId = Guid.Empty;
+        target.HasSecret = false;
         AssertExternalProxyTargetInvalid(validator, target);
-        target.ExternalProxyId = Guid.NewGuid();
+        target.HasSecret = true;
         target.NodeScope = RouterRuleNodeScope.All;
         target.NodeIds = [nodeA];
         AssertExternalProxyTargetInvalid(validator, target);
@@ -325,6 +326,49 @@ public sealed class RouterSettingsTests {
         saved = await globalConfigurationService.GetAsync();
         saved.RouterSecrets.RelayUsername.Should().Be(username);
         saved.RouterSecrets.RelayPassword.Should().Be(password);
+    }
+
+    [RavenServerFact]
+    public async Task Router_save_preserves_masked_secret_and_replaces_explicit_outbound() {
+        await using var fixture = new RavenServerFixture();
+        await fixture.InitializeAsync();
+        using var store = await fixture.CreateStoreAsync();
+        using var services = new ServiceCollection().AddSingleton(store).BuildServiceProvider();
+        using var global = new GlobalConfigurationService(services, NullLogger<GlobalConfigurationService>.Instance);
+        var router = new RouterSettingsService(global, new RouterSettingsValidator(), null!);
+        var exit = new RouterExit {
+            Target = new ExternalProxyExitTarget {
+                NodeIds = null!,
+                OutboundJson = """{"type":"socks","server":"proxy.example","server_port":1080,"password":"original"}"""
+            }
+        };
+        await router.UpdateAsync(new RouterSettingsRequest { Router = new RouterSettingsDto { Exits = [exit] } });
+        var masked = await router.GetAsync();
+        var target = Assert.IsType<ExternalProxyExitTarget>(Assert.Single(masked.Exits).Target);
+        Assert.Null(target.OutboundJson);
+        Assert.True(target.HasSecret);
+        Assert.Empty(target.NodeIds);
+        target.OutboundJson = """{"type":"socks","server":"proxy.example","server_port":"1080"}""";
+        var invalidType = await Assert.ThrowsAsync<AppException>(() =>
+            router.UpdateAsync(new RouterSettingsRequest { Router = masked }));
+        Assert.Equal(400, invalidType.StatusCode);
+        target.OutboundJson = null;
+        target.Endpoint = "client supplied";
+        await router.UpdateAsync(new RouterSettingsRequest { Router = masked });
+        var secret = await router.GetExternalProxySecretAsync(exit.Id, default);
+        Assert.Equal("proxy.example:1080", secret.Endpoint);
+        Assert.Contains("original", secret.OutboundJson);
+        target.OutboundJson =
+            """{"type":"socks","server":"replacement.example","server_port":1080,"password":"replacement"}""";
+        await router.UpdateAsync(new RouterSettingsRequest { Router = masked });
+        var revealed = await router.GetAsync(includeSecrets: true);
+        Assert.Contains("replacement",
+            Assert.IsType<ExternalProxyExitTarget>(Assert.Single(revealed.Exits).Target).OutboundJson);
+        target.OutboundJson = null;
+        masked.Exits[0].Id = Guid.NewGuid();
+        var error = await Assert.ThrowsAsync<AppException>(() =>
+            router.UpdateAsync(new RouterSettingsRequest { Router = masked }));
+        Assert.Equal(400, error.StatusCode);
     }
 
     [RavenServerFact]

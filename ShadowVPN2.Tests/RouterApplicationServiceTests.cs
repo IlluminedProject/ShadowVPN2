@@ -27,6 +27,18 @@ namespace ShadowVPN2.Tests;
 
 public sealed class RouterApplicationServiceTests {
     [Fact]
+    public async Task Reading_external_proxy_secrets_requires_view_secrets() {
+        var authorization = new RecordingAuthorizationService();
+        var service = CreateService(authorization);
+
+        var exception = await Assert.ThrowsAsync<ApplicationServiceException>(() =>
+            service.GetExternalProxySecretAsync(Guid.NewGuid()));
+
+        Assert.Equal(HttpStatusCode.Forbidden, exception.StatusCode);
+        Assert.Equal(AppPermissions.Settings.ViewSecrets, authorization.Policy);
+    }
+
+    [Fact]
     public async Task Reading_router_settings_requires_settings_view() {
         var authorization = new RecordingAuthorizationService();
         var service = CreateService(authorization);
@@ -300,7 +312,7 @@ public sealed class RouterApplicationServiceTests {
         var user = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "test")], "test"));
         var provider = new TestAuthenticationStateProvider(user);
         var context = new FrontendUserContext(provider, new HttpContextAccessor(), null!, authorization);
-        return new RouterApplicationService(routerSettings!, null!, null!, null!, null!, context,
+        return new RouterApplicationService(routerSettings!, null!, null!, null!, context,
             logger ?? NullLogger<RouterApplicationService>.Instance, store!);
     }
 

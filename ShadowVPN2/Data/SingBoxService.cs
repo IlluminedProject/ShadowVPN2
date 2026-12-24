@@ -92,7 +92,6 @@ public class SingBoxService(
         requests ??= new RegenerationRequests();
         var clients = changes.ForDocumentsInCollection<EntityClient>();
         var nodes = changes.ForDocumentsInCollection<EntityClusterNode>();
-        var externalProxies = changes.ForDocumentsInCollection<EntityExternalProxy>();
         var ruleSetIndex = changes.ForDocument(EntityRouterRuleSetIndex.DocumentId);
         long? previousGeneration = null;
         var retryRequired = false;
@@ -100,7 +99,6 @@ public class SingBoxService(
         var observer = new ActionObserver<DocumentChange>(_ => requests.RequestRegeneration());
         using var clientsSubscription = clients.Subscribe(observer);
         using var nodesSubscription = nodes.Subscribe(observer);
-        using var externalProxiesSubscription = externalProxies.Subscribe(observer);
         using var ruleSetIndexSubscription = ruleSetIndex.Subscribe(
             new ActionObserver<DocumentChange>(_ => requests.Signal()));
 
@@ -134,7 +132,7 @@ public class SingBoxService(
                     await changes.EnsureConnectedNow().WaitAsync(stoppingToken);
                     // Raven raises ConnectionStatusChanged before the server acknowledges the watches.
                     await Task.WhenAll(clients.EnsureSubscribedNow(), nodes.EnsureSubscribedNow(),
-                            externalProxies.EnsureSubscribedNow(), ruleSetIndex.EnsureSubscribedNow())
+                            ruleSetIndex.EnsureSubscribedNow())
                         .WaitAsync(stoppingToken);
                     generation = await readRuleSetContentGeneration(stoppingToken);
                 }

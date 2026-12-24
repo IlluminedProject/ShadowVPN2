@@ -3,17 +3,8 @@ using ShadowVPN2.Contracts.Routing;
 
 namespace ShadowVPN2.Frontend.Components.Router;
 
-internal sealed class RouterDisplayNames(
-    IReadOnlyList<NodeResponse> nodes,
-    IReadOnlyList<ExternalProxySummaryResponse> proxies) {
-    public static RouterDisplayNames Empty { get; } = new([], []);
-    public IReadOnlyList<ExternalProxySummaryResponse> Proxies { get; } = proxies;
-
-    public string? ExternalProxy(Guid id) {
-        return Proxies.FirstOrDefault(proxy => proxy.Id == id) is { } proxy
-            ? $"{proxy.Name} ({proxy.Protocol})"
-            : null;
-    }
+internal sealed class RouterDisplayNames(IReadOnlyList<NodeResponse> nodes) {
+    public static RouterDisplayNames Empty { get; } = new([]);
 
     public string Exit(RouterExit exit) {
         return !string.IsNullOrWhiteSpace(exit.Name)
@@ -21,7 +12,9 @@ internal sealed class RouterDisplayNames(
             : exit.Target switch {
                 LocalDirectExitTarget => "Local direct",
                 LocalWarpExitTarget => "Local WARP pool",
-                ExternalProxyExitTarget target => ExternalProxy(target.ExternalProxyId) ?? "External proxy",
+                ExternalProxyExitTarget target => string.IsNullOrWhiteSpace(target.Endpoint)
+                    ? "External proxy"
+                    : $"{target.Endpoint} ({target.Protocol})",
                 NodeExitTarget target => nodes.FirstOrDefault(node => node.NodeId == target.NodeId)?.Name ??
                                          "No node selected",
                 _ => "Exit"

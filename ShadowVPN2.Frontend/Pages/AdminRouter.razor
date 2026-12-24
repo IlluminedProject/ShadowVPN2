@@ -124,8 +124,8 @@
                             break;
                         case RouterTab.Exits:
                             <RouterExitsTab Model="_request.Router" Nodes="_nodes" RouterApi="RouterApi"
-                                            SavedExitIds="_savedExitIds" ProxiesError="_proxiesError"
-                                            ProxiesChanged="ReloadExternalProxiesAsync" Changed="MarkDirty"/>
+                                            SavedExitIds="_savedExitIds"
+                                            Changed="MarkDirty"/>
                             break;
                         case RouterTab.Groups:
                             <RouterGroupsTab Model="_request.Router" Nodes="_nodes" InvalidGroups="_invalidGroups" Changed="MarkDirty"/>
@@ -165,7 +165,6 @@
     private EditContext? _editContext;
     private IReadOnlyList<NodeResponse> _nodes = [];
     private RouterDisplayNames _names = RouterDisplayNames.Empty;
-    private string? _proxiesError;
     private RouterRuleSetIndexResponse? _ruleSetIndex;
     private string? _indexError;
     private IAsyncDisposable? _indexSubscription;
@@ -237,7 +236,7 @@
             var settings = await settingsTask;
             _request = new RouterSettingsRequest { Router = settings };
             _nodes = await nodesTask;
-            await ReloadExternalProxiesAsync();
+            _names = new RouterDisplayNames(_nodes);
             _savedExitIds = settings.Exits.Select(exit => exit.Id).ToHashSet();
             _savedSourceIds = settings.RuleSetSources.Select(source => source.Id).ToHashSet();
             _editContext = new EditContext(_request);
@@ -254,21 +253,6 @@
         finally
         {
             _loading = false;
-        }
-    }
-
-    private async Task ReloadExternalProxiesAsync()
-    {
-        _proxiesError = null;
-        try
-        {
-            _names = new RouterDisplayNames(_nodes, await RouterApi.GetExternalProxiesAsync());
-        }
-        catch (ApplicationServiceException ex)
-        {
-            Logger.LogWarning(ex, "Could not load external proxies");
-            _proxiesError = ex.Message;
-            _names = new RouterDisplayNames(_nodes, _names.Proxies);
         }
     }
 
@@ -332,6 +316,11 @@
         try
         {
             await RouterApi.SaveSettingsAsync(_request);
+            foreach (var proxy in _request.Router.Exits.Select(exit => exit.Target).OfType<ExternalProxyExitTarget>())
+            {
+                proxy.OutboundJson = null;
+                proxy.HasSecret = true;
+            }
             _editorState.MarkClean(_request.Router);
             _savedExitIds = _request.Router.Exits.Select(exit => exit.Id).ToHashSet();
             _savedSourceIds = _request.Router.RuleSetSources.Select(source => source.Id).ToHashSet();

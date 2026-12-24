@@ -33,16 +33,17 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
 
     public static async Task<RouterPageRenderer> OpenAsync(RouterSettingsResponse settings,
         RouterRuleSetIndexResponse? index = null, bool failIndexLoad = false,
-        IReadOnlyList<ExternalProxySummaryResponse>? proxies = null) {
+        bool viewSecrets = false) {
         var service = DispatchProxy.Create<IRouterApplicationService, RouterApi>();
         var api = (RouterApi)service;
         api.Settings = settings;
-        api.Proxies = proxies ?? [];
         api.Index = failIndexLoad ? null : index ?? new RouterRuleSetIndexResponse();
         var provider = new ServiceCollection().AddLogging()
             .AddSingleton<IErrorBoundaryLogger, TestErrorLogger>()
-            .AddAuthorizationCore(options =>
-                options.AddPolicy("Settings.Manage", policy => policy.RequireAuthenticatedUser()))
+            .AddAuthorizationCore(options => {
+                options.AddPolicy("Settings.Manage", policy => policy.RequireAuthenticatedUser());
+                options.AddPolicy("Settings.ViewSecrets", policy => policy.RequireAssertion(_ => viewSecrets));
+            })
             .AddCascadingAuthenticationState()
             .AddSingleton<AuthenticationStateProvider, TestAuthentication>()
             .AddSingleton<IJSRuntime, TestBrowser>()
@@ -241,7 +242,6 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
     public class RouterApi : DispatchProxy {
         public RouterSettingsResponse Settings { get; set; } = default!;
         public RouterRuleSetIndexResponse? Index { get; set; }
-        public IReadOnlyList<ExternalProxySummaryResponse> Proxies { get; set; } = [];
         public List<RouterSettingsDto> Saves { get; } = [];
         public List<RouterRuleSetRefreshRequest> Refreshes { get; } = [];
 
@@ -249,7 +249,14 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
             return targetMethod?.Name switch {
                 nameof(IRouterApplicationService.GetSettingsAsync) => Task.FromResult(Settings),
                 nameof(IRouterApplicationService.GetNodesAsync) => Task.FromResult<IReadOnlyList<NodeResponse>>([]),
-                nameof(IRouterApplicationService.GetExternalProxiesAsync) => Task.FromResult(Proxies),
+                nameof(IRouterApplicationService.ParseExternalProxiesAsync) =>
+                    Task.FromResult<IReadOnlyList<ExternalProxyCandidateResponse>>([
+                        new ExternalProxyCandidateResponse("Replacement", "socks", "replacement.example:1080",
+                            """{"type":"socks","password":"draft-secret"}""")
+                    ]),
+                nameof(IRouterApplicationService.GetExternalProxySecretAsync) => Task.FromResult(
+                    new ExternalProxySecretResponse((Guid)args![0]!, "socks", "proxy.example:1080",
+                        "{\n  \"password\": \"example-secret\"\n}")),
                 nameof(IRouterApplicationService.GetRuleSetIndexAsync) => Index is { } index
                     ? Task.FromResult(index)
                     : Task.FromException<RouterRuleSetIndexResponse>(

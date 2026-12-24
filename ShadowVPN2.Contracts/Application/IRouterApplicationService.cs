@@ -5,7 +5,9 @@ using ShadowVPN2.Contracts.Routing;
 namespace ShadowVPN2.Contracts.Application;
 
 public interface IRouterApplicationService {
-    Task<RouterSettingsResponse> GetSettingsAsync(CancellationToken cancellationToken = default);
+    Task<RouterSettingsResponse> GetSettingsAsync(CancellationToken cancellationToken = default,
+        bool includeSecrets = false);
+
     Task SaveSettingsAsync(RouterSettingsRequest request, CancellationToken cancellationToken = default);
     Task<RouterRuleSetIndexResponse> GetRuleSetIndexAsync(CancellationToken cancellationToken = default);
     Task<JsonElement> GetRuleSetTagAsync(Guid sourceId, string tag, CancellationToken cancellationToken);
@@ -28,17 +30,9 @@ public interface IRouterApplicationService {
     Task<WarpAccountSummaryResponse> ImportNodeWarpAccountAsync(Guid nodeId, WarpAccountImportRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<IReadOnlyList<ExternalProxySummaryResponse>> GetExternalProxiesAsync(
+    Task<IReadOnlyList<ExternalProxyCandidateResponse>> ParseExternalProxiesAsync(ExternalProxyParseRequest request,
         CancellationToken cancellationToken = default);
 
-    Task<ExternalProxyPreviewResponse> PreviewExternalProxyAsync(ExternalProxyPreviewRequest request,
+    Task<ExternalProxySecretResponse> GetExternalProxySecretAsync(Guid exitId,
         CancellationToken cancellationToken = default);
-
-    Task<ExternalProxySummaryResponse> ImportExternalProxyAsync(ExternalProxyImportRequest request,
-        CancellationToken cancellationToken = default);
-
-    Task<ExternalProxySummaryResponse> ReimportExternalProxyAsync(Guid id, ExternalProxyImportRequest request,
-        CancellationToken cancellationToken = default);
-
-    Task DeleteExternalProxyAsync(Guid id, CancellationToken cancellationToken = default);
 }

@@ -12,6 +12,7 @@ public static class AppPermissions {
             Nodes.Manage,
             Settings.View,
             Settings.Manage,
+            Settings.ViewSecrets,
             Users.View,
             Users.Manage
         };
@@ -25,6 +26,7 @@ public static class AppPermissions {
     public static class Settings {
         public const string View = "Settings.View";
         public const string Manage = "Settings.Manage";
+        public const string ViewSecrets = "Settings.ViewSecrets";
     }
 
     public static class Users {

@@ -1,16 +1,17 @@
 @using ShadowVPN2.Contracts.Geo
 <section aria-label="Router exits">
-    @if (ProxiesError is not null)
-    {
-        <div class="alert alert-danger" role="alert">@ProxiesError</div>
-    }
     <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
         <div>
             <h2 class="h4 mb-1">Exits</h2>
             <p class="text-body-secondary mb-0">Local direct, remote node, Local WARP pool, and external proxy egress
                 targets.</p>
         </div>
-        <button class="btn btn-outline-primary" type="button" @onclick="Add">Add exit</button>
+        <AuthorizeView Policy="Settings.Manage" Context="exitActionsAuth">
+            <div class="d-flex flex-wrap gap-2">
+                <button class="btn btn-outline-primary" type="button" @onclick="Add">Add exit</button>
+                <button class="btn btn-outline-secondary" type="button" @onclick="OpenImport">Import proxies</button>
+            </div>
+        </AuthorizeView>
     </div>
 
     <div class="table-responsive router-entity-table">
@@ -31,6 +32,13 @@
         </table>
     </div>
 </section>
+
+@if (_importing)
+{
+    <RouterDrawer Title="Import proxies" OnClose="CloseImport">
+        <ExternalProxyImport RouterApi="RouterApi" Multiple="true" Imported="AddImportedAsync" Finished="CloseImport"/>
+    </RouterDrawer>
+}
 
 @if (_editing is not null)
 {
@@ -76,9 +84,9 @@
             else if (_editing.Target is ExternalProxyExitTarget external)
             {
                 <div class="col-12">
-                    <ExternalProxyExitEditor Target="external" Nodes="Nodes" Proxies="Names.Proxies"
+                    <ExternalProxyExitEditor Exit="_editing" Target="external" Nodes="Nodes"
                                              RouterApi="RouterApi"
-                                             OnProxiesChanged="ProxiesChanged" Changed="Notify"/>
+                                             Changed="Notify"/>
                 </div>
             }
             else if (_editing.Target is LocalDirectExitTarget direct)
@@ -117,11 +125,32 @@
     [Parameter] public IReadOnlySet<Guid> SavedExitIds { get; set; } = new HashSet<Guid>();
     [Parameter] public EventCallback Changed { get; set; }
 
+    private bool _importing;
     private RouterExit? _editing;
     private RouterExit? _pendingDelete;
     [CascadingParameter] private RouterDisplayNames Names { get; set; } = RouterDisplayNames.Empty;
-    [Parameter] public string? ProxiesError { get; set; }
-    [Parameter] public EventCallback ProxiesChanged { get; set; }
+
+    private void OpenImport()
+    {
+        _editing = null;
+        _importing = true;
+    }
+
+    private void CloseImport()
+    {
+        _importing = false;
+    }
+
+
+    private async Task AddImportedAsync(ExternalProxyCandidateResponse proxy)
+    {
+        Model.Exits.Add(new RouterExit
+        {
+                Name = proxy.Name,
+                Target = new ExternalProxyExitTarget { Protocol = proxy.Protocol, Endpoint = proxy.Endpoint, OutboundJson = proxy.OutboundJson, HasSecret = true }
+        });
+        await Notify();
+    }
 
     private void Add()
     {
@@ -164,7 +193,7 @@
 
     private string ExternalProxySummary(ExternalProxyExitTarget target)
     {
-        var name = Names.ExternalProxy(target.ExternalProxyId) ?? "No proxy selected";
+        var name = target.HasSecret ? $"{target.Protocol} · {target.Endpoint}" : "No proxy configured";
         var scope = target.NodeScope switch
         {
                 RouterRuleNodeScope.Include => $"Include ({target.NodeIds.Count})",

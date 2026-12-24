@@ -235,7 +235,6 @@ public sealed class SingBoxServiceTests {
 
     private class ChangesProxy : DispatchProxy {
         private readonly Watch _nodes = new();
-        private readonly Watch _proxies = new();
         private bool _connected = true;
         private EventHandler? _connectionStatusChanged;
 
@@ -244,7 +243,7 @@ public sealed class SingBoxServiceTests {
         public Task<IDatabaseChanges>? NextConnection { get; set; }
 
         private Watch[] Watches {
-            get => [Clients, _nodes, _proxies, RuleSetIndex];
+            get => [Clients, _nodes, RuleSetIndex];
         }
 
         public bool WatchesReady {
@@ -272,8 +271,6 @@ public sealed class SingBoxServiceTests {
                     Clients,
                 "ForDocumentsInCollection" when targetMethod.GetGenericArguments()[0] == typeof(EntityClusterNode) =>
                     _nodes,
-                "ForDocumentsInCollection" when targetMethod.GetGenericArguments()[0] == typeof(EntityExternalProxy) =>
-                    _proxies,
                 "ForDocument" when args?[0] as string == EntityRouterRuleSetIndex.DocumentId => RuleSetIndex,
                 "EnsureConnectedNow" when _connected => EnsureConnected(),
                 "get_Connected" => _connected,

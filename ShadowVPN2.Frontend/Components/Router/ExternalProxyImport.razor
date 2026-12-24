@@ -1,0 +1,93 @@
+<div class="d-grid gap-2">
+    <label class="form-label" for="external-proxy-input">Proxy links or configuration</label>
+    <textarea id="external-proxy-input" class="form-control font-monospace" rows="5" @bind="_input"
+              @bind:event="oninput" @bind:after="ClearPreview" disabled="@_busy"
+              placeholder="Paste proxy URI (vless://, trojan://, ss://, hy2://, …) or sing-box outbound JSON"></textarea>
+    @if (_error is not null)
+    {
+        <div class="alert alert-danger" role="alert">@_error</div>
+    }
+    @if (!Multiple && _preview is { Count: > 1 })
+    {
+        <ul class="list-group">
+            @foreach (var candidate in _preview)
+            {
+                <li class="list-group-item d-flex flex-wrap gap-2 align-items-center">
+                    <span>@candidate.Name · @candidate.Protocol · @candidate.Endpoint</span>
+                    <button type="button" class="btn btn-outline-primary" disabled="@_busy"
+                            @onclick="() => SelectAsync(candidate)">Import this proxy
+                    </button>
+                </li>
+            }
+        </ul>
+    }
+    <div class="d-flex gap-2">
+        @if (Cancel.HasDelegate)
+        {
+            <button type="button" class="btn btn-outline-secondary" @onclick="Cancel" disabled="@_busy">Cancel</button>
+        }
+        @if (_preview is null || Multiple)
+        {
+            <button type="button" class="btn btn-primary" disabled="@(_busy || string.IsNullOrWhiteSpace(_input))"
+                    @onclick="RunAsync">@(_busy ? "Importing…" : "Import")</button>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
+    [Parameter][EditorRequired] public EventCallback<ExternalProxyCandidateResponse> Imported { get; set; }
+    [Parameter] public EventCallback Cancel { get; set; }
+    [Parameter] public EventCallback Finished { get; set; }
+    [Parameter] public bool Multiple { get; set; }
+
+    private string _input = string.Empty;
+    private string? _error;
+    private IReadOnlyList<ExternalProxyCandidateResponse>? _preview;
+    private bool _busy;
+
+    private void ClearPreview()
+    {
+        _preview = null;
+        _error = null;
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            _preview = await RouterApi.ParseExternalProxiesAsync(new ExternalProxyParseRequest { Input = _input });
+            if (Multiple)
+            {
+                foreach (var candidate in _preview) await Imported.InvokeAsync(candidate);
+                await CompleteAsync();
+            }
+            else if (_preview.Count == 1) await SelectAsync(_preview[0]);
+        }
+        catch (ApplicationServiceException exception)
+        {
+            _error = exception.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SelectAsync(ExternalProxyCandidateResponse candidate)
+    {
+        await Imported.InvokeAsync(candidate);
+        await CompleteAsync();
+    }
+
+    private Task CompleteAsync()
+    {
+        _input = string.Empty;
+        ClearPreview();
+        return Finished.InvokeAsync();
+    }
+
+}

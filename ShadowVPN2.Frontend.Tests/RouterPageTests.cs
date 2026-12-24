@@ -10,6 +10,22 @@ namespace ShadowVPN2.Frontend.Tests;
 
 public sealed class RouterPageTests {
     [Fact]
+    public void Reset_restores_the_saved_external_proxy_after_replacement() {
+        const string original = "{\"type\":\"socks\"}";
+        var target = new ExternalProxyExitTarget { OutboundJson = original, HasSecret = true };
+        var router = new RouterSettingsDto { Exits = [new RouterExit { Target = target }] };
+        var state = new RouterEditorState();
+        state.MarkClean(router);
+        target.OutboundJson = "{\"type\":\"trojan\"}";
+        state.MarkDirty();
+
+        var reset = Assert.IsType<ExternalProxyExitTarget>(Assert.Single(state.Reset().Exits).Target);
+        Assert.Equal(original, reset.OutboundJson);
+        Assert.True(reset.HasSecret);
+        Assert.False(state.IsDirty);
+    }
+
+    [Fact]
     public void Admin_router_route_and_tabs_are_available() {
         var route = typeof(AdminRouter).GetCustomAttributes(typeof(RouteAttribute), true)
             .Cast<RouteAttribute>()

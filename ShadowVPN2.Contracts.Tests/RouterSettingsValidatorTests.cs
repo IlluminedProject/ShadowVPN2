@@ -6,6 +6,24 @@ namespace ShadowVPN2.Contracts.Tests;
 public sealed class RouterSettingsValidatorTests {
     private readonly RouterSettingsValidator validator = new();
 
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData(" ", false, false)]
+    [InlineData(null, true, true)]
+    [InlineData("{}", false, true)]
+    public void External_proxy_requires_new_or_saved_outbound(string? json, bool hasSecret, bool valid) {
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                Exits = [
+                    new RouterExit {
+                        Target = new ExternalProxyExitTarget { OutboundJson = json, HasSecret = hasSecret }
+                    }
+                ]
+            }
+        };
+        Assert.Equal(valid, validator.Validate(request).IsValid);
+    }
+
     [Fact]
     public void Accepts_duplicate_tags_with_distinct_source_ids_for_priority_resolution() {
         var request = new RouterSettingsRequest {

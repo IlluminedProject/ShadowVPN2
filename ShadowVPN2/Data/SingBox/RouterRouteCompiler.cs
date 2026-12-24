@@ -18,18 +18,18 @@ public sealed class RouterRouteCompiler {
 
     public RouterCompilation Compile(RouterConfiguration router, Guid localNodeId,
         IReadOnlyList<EntityClusterNode> nodes, IReadOnlyDictionary<Guid, EntityWarpAccount> warpAccounts,
-        IReadOnlyDictionary<Guid, EntityExternalProxy> externalProxies, NodeWarpState? localWarpState,
+        NodeWarpState? localWarpState,
         string? relayUsername, string? relayPassword,
         int probePort, string processSecret, Func<string, string?> interfaceForAddress,
         IReadOnlyList<RouterRuntimeRuleSet> ruleSets) {
-        return Compile(router, localNodeId, nodes, warpAccounts, externalProxies, localWarpState, relayUsername,
+        return Compile(router, localNodeId, nodes, warpAccounts, localWarpState, relayUsername,
             relayPassword, probePort, processSecret, interfaceForAddress, ruleSets,
             ParseApplicableRules(router, localNodeId));
     }
 
     internal RouterCompilation Compile(RouterConfiguration router, Guid localNodeId,
         IReadOnlyList<EntityClusterNode> nodes, IReadOnlyDictionary<Guid, EntityWarpAccount> warpAccounts,
-        IReadOnlyDictionary<Guid, EntityExternalProxy> externalProxies, NodeWarpState? localWarpState,
+        NodeWarpState? localWarpState,
         string? relayUsername, string? relayPassword,
         int probePort, string processSecret, Func<string, string?> interfaceForAddress,
         IReadOnlyList<RouterRuntimeRuleSet> ruleSets,
@@ -169,11 +169,11 @@ public sealed class RouterRouteCompiler {
         }
 
         string AddExternal(RouterExit exit, ExternalProxyExitTarget target) {
-            if (!externalProxies.TryGetValue(target.ExternalProxyId, out var proxy)) return BlockTag;
+            if (string.IsNullOrWhiteSpace(target.OutboundJson)) return BlockTag;
 
             var tag = $"{RuntimeExitTagPrefix}{exit.Id:N}";
             if (IsExternalOwner(target, localNodeId)) {
-                EnsureExternalOwner(exit, proxy);
+                EnsureExternalOwner(exit, target.OutboundJson);
                 return tag;
             }
 
@@ -211,10 +211,10 @@ public sealed class RouterRouteCompiler {
             return tag;
         }
 
-        void EnsureExternalOwner(RouterExit exit, EntityExternalProxy proxy) {
+        void EnsureExternalOwner(RouterExit exit, string outboundJson) {
             var tag = $"{RuntimeExitTagPrefix}{exit.Id:N}";
             if (outbounds.All(item => item.Tag != tag))
-                outbounds.Add(new RawExternalOutboundConfig { Tag = tag, RawJson = proxy.OutboundJson });
+                outbounds.Add(new RawExternalOutboundConfig { Tag = tag, RawJson = outboundJson });
             ownerRelayRoutes[$"ext-{exit.Id:N}"] = tag;
         }
 

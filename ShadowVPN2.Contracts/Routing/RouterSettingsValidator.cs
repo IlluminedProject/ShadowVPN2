@@ -155,7 +155,7 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
 
     private static InlineValidator<ExternalProxyExitTarget> CreateExternalProxyValidator() {
         var validator = new InlineValidator<ExternalProxyExitTarget>();
-        validator.RuleFor(x => x.ExternalProxyId).NotEmpty();
+        validator.RuleFor(x => x.OutboundJson).NotEmpty().Unless(x => x.HasSecret);
         validator.RuleFor(x => x.NodeScope).IsInEnum();
         validator.RuleFor(x => x.NodeIds).Must((item, ids) => item.NodeScope switch {
             RouterRuleNodeScope.All => ids is null || ids.Count == 0,

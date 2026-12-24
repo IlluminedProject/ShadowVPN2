@@ -548,28 +548,23 @@ public sealed class RouterRouteCompilerTests {
     [Fact]
     public void External_proxy_owner_compiles_raw_outbound_and_relay_route_even_when_unused_locally() {
         var (local, remote) = CreateNodes();
-        var proxyId = Guid.NewGuid();
         var exit = new RouterExit {
             Id = Guid.NewGuid(), Name = "external",
             Target = new ExternalProxyExitTarget {
-                ExternalProxyId = proxyId, NodeScope = RouterRuleNodeScope.Include,
+                OutboundJson = """{"type":"socks","server":"proxy.test","server_port":1080}""",
+                NodeScope = RouterRuleNodeScope.Include,
                 NodeIds = [local.NodeId]
             }
         };
         var router = new RouterConfiguration { Enabled = true, Exits = [exit] };
-        var proxy = new EntityExternalProxy {
-            Id = $"ExternalProxies/{proxyId:D}", Name = "external", Protocol = "socks", SourceFormat = "sing-box",
-            OutboundJson = "{\"type\":\"socks\",\"server\":\"proxy.test\",\"server_port\":1080,\"tag\":\"source\"}"
-        };
 
         var compiled = new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote],
-            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy> { [proxyId] = proxy },
-            null, "relay", "relay-secret", 19091, "process-secret",
+            new Dictionary<Guid, EntityWarpAccount>(), null, "relay", "relay-secret", 19091, "process-secret",
             address => address == local.AwgMeshIp ? "mesh999" : null, []);
 
         var outbound = Assert.Single(compiled.Outbounds.OfType<RawExternalOutboundConfig>());
         Assert.Equal($"router-exit-{exit.Id:N}", outbound.Tag);
-        Assert.Same(proxy.OutboundJson, outbound.RawJson);
+        Assert.Same(((ExternalProxyExitTarget)exit.Target).OutboundJson, outbound.RawJson);
         Assert.Contains(compiled.Inbounds.OfType<SocksInboundConfig>()
                 .Single(inbound => inbound.Tag == RouterRouteCompiler.RelayInboundTag).Users,
             user => user.Username == $"ext-{exit.Id:N}");
@@ -581,23 +576,18 @@ public sealed class RouterRouteCompilerTests {
     [Fact]
     public void External_proxy_remote_node_relays_to_deterministically_selected_owner() {
         var (local, remote) = CreateNodes();
-        var proxyId = Guid.NewGuid();
         var exit = new RouterExit {
             Id = Guid.NewGuid(), Name = "external",
             Target = new ExternalProxyExitTarget {
-                ExternalProxyId = proxyId, NodeScope = RouterRuleNodeScope.Include,
+                OutboundJson = """{"type":"socks","server":"proxy.test","server_port":1080}""",
+                NodeScope = RouterRuleNodeScope.Include,
                 NodeIds = [remote.NodeId]
             }
         };
         var router = new RouterConfiguration { Enabled = true, Exits = [exit] };
-        var proxy = new EntityExternalProxy {
-            Id = $"ExternalProxies/{proxyId:D}", Name = "external", Protocol = "socks", SourceFormat = "sing-box",
-            OutboundJson = "{\"type\":\"socks\",\"server\":\"proxy.test\",\"server_port\":1080}"
-        };
 
         var compiled = new RouterRouteCompiler().Compile(router, local.NodeId, [remote, local],
-            new Dictionary<Guid, EntityWarpAccount>(), new Dictionary<Guid, EntityExternalProxy> { [proxyId] = proxy },
-            null, "relay", "relay-secret", 19091, "process-secret",
+            new Dictionary<Guid, EntityWarpAccount>(), null, "relay", "relay-secret", 19091, "process-secret",
             address => address == local.AwgMeshIp ? "mesh999" : null, []);
 
         Assert.Equal($"router-exit-{exit.Id:N}", compiled.ExitOutboundTags[exit.Id]);
@@ -743,7 +733,7 @@ public sealed class RouterRouteCompilerTests {
         NodeWarpState? localWarpState = null, IReadOnlyList<RouterRuntimeRuleSet>? ruleSets = null) {
         return new RouterRouteCompiler().Compile(router, local.NodeId, [local, remote],
             warpAccounts ?? new Dictionary<Guid, EntityWarpAccount>(),
-            new Dictionary<Guid, EntityExternalProxy>(), localWarpState, "user", "secret", 19091,
+            localWarpState, "user", "secret", 19091,
             "process-secret", address => address == local.AwgMeshIp ? "mesh999" : null, ruleSets ?? []);
     }
 

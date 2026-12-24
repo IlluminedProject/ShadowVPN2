@@ -103,7 +103,6 @@ public static class ApplicationServices {
         builder.Services.AddSingleton<RouterSettingsValidator>();
         builder.Services.AddSingleton<RouterSettingsService>();
         builder.Services.AddSingleton<WarpAccountService>();
-        builder.Services.AddSingleton<ExternalProxyService>();
         builder.Services.AddSingleton<WarpScoutRunner>();
         builder.Services.AddSingleton<WarpScoutService>();
         builder.Services.AddSingleton<WarpScoutMeshClient>();

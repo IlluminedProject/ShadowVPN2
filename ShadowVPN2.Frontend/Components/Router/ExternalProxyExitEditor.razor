@@ -1,115 +1,46 @@
+@using System.Text.Json
+@implements IDisposable
 <div class="d-grid gap-3">
-    @if (_error is not null)
+    @if (HasProxy)
     {
-        <div class="alert alert-danger" role="alert">@_error</div>
-    }
-    <div class="field">
-        <label class="form-label" for="external-proxy-select">External proxy</label>
-        <select id="external-proxy-select" class="form-select" value="@Target.ExternalProxyId" @onchange="SelectProxy">
-            <option value="@Guid.Empty">Select imported proxy</option>
-            @foreach (var proxy in Proxies)
-            {
-                <option value="@proxy.Id">@proxy.Name (@proxy.Protocol · @Server(proxy.Server, proxy.ServerPort))
-                </option>
-            }
-        </select>
-        <div class="d-flex gap-2 mt-2 flex-wrap">
-            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="OpenImport">Import new</button>
-            @if (SelectedProxy is not null)
-            {
-                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="OpenReimport">Re-import
+        <div class="d-flex flex-wrap gap-2 align-items-center">
+            <span>@Target.Protocol · @Target.Endpoint</span>
+            <AuthorizeView Policy="Settings.Manage" Context="manageAuth">
+                <button type="button" class="btn btn-outline-secondary" @onclick="() => _replacing = true">Replace
+                    proxy
                 </button>
-                <button type="button" class="btn btn-sm btn-outline-danger" @onclick="DeleteAsync">Delete</button>
-            }
+            </AuthorizeView>
+            <AuthorizeView Policy="Settings.ViewSecrets" Context="secretAuth">
+                @if (_secret is null)
+                {
+                    <button type="button" class="btn btn-outline-secondary" disabled="@_loadingSecret"
+                            @onclick="ShowSecretAsync">Show secret
+                    </button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-outline-secondary" @onclick="ClearSecret">Hide</button>
+                }
+            </AuthorizeView>
         </div>
-    </div>
-    @if (SelectedProxy is { } selected)
-    {
-        <section class="card card-body" aria-label="Selected proxy details">
-            <div><strong>@selected.Protocol</strong> · @Server(selected.Server, selected.ServerPort)</div>
-            <div>Transport: @Display(selected.Transport) · Security: @Display(selected.Security)</div>
-            <div>Source format: @selected.SourceFormat · Updated: @selected.UpdatedAt.ToLocalTime().ToString("g")</div>
-            @if (selected.Warnings.Count > 0)
+        <AuthorizeView Policy="Settings.ViewSecrets" Context="secretDisplayAuth">
+            @if (_secretError is not null)
             {
-                <div class="alert alert-warning mt-2 mb-0">
-                    <ul class="mb-0">@foreach (var warning in selected.Warnings)
-                        {
-                            <li>@warning</li>
-                        }
-                    </ul>
-                </div>
+                <div class="alert alert-danger" role="alert">@_secretError</div>
             }
-        </section>
-    }
-    @if (_panelOpen)
-    {
-        <section class="border rounded p-3 d-grid gap-3"
-                 aria-label="@(_reimport ? "Re-import external proxy" : "Import external proxy")">
-            <h3 class="h6 mb-0">@(_reimport ? "Re-import proxy" : "Import proxy")</h3>
-            <div class="field"><label class="form-label" for="external-proxy-name">Name (optional)</label><input
-                    id="external-proxy-name" class="form-control" @bind="_name"/></div>
-            <div class="field"><label class="form-label" for="external-proxy-input">Proxy links or configuration</label><textarea
-                    id="external-proxy-input" class="form-control" rows="6" @bind="_input"></textarea>
-                <div class="form-text">Paste vless://, vmess://, trojan://, ss://, hy2://, tuic://, socks5://,
-                    http(s)://, throne://add/..., sing-box JSON, or Xray JSON.
-                </div>
-            </div>
-            <div class="d-flex gap-2">
-                <button class="btn btn-outline-primary" type="button" @onclick="PreviewAsync">Preview</button>
-                @if (_preview is { Candidates.Count: > 0 })
-                {
-                    <button class="btn btn-primary" type="button"
-                            @onclick="ImportAsync">@(_reimport ? "Re-import" : "Import")</button>
-                }
-                <button class="btn btn-outline-secondary" type="button" @onclick="ClosePanel">Cancel</button>
-            </div>
-            @if (_preview is { } preview)
+            @if (_secret is { } secret)
             {
-                <div><strong>Detected format:</strong> @preview.DetectedFormat</div>
-                @if (preview.Warnings.Count > 0)
-                {
-                    <div class="alert alert-warning">
-                        <ul class="mb-0">@foreach (var warning in preview.Warnings)
-                            {
-                                <li>@warning</li>
-                            }
-                        </ul>
-                    </div>
-                }
-
-                @if (preview.Candidates.Count > 1)
-                {
-                    <label class="form-label" for="external-proxy-candidate">Candidate</label>
-                    <select id="external-proxy-candidate" class="form-select" @bind="_candidateIndex">
-                        @foreach (var candidate in preview.Candidates)
-                        {
-                            <option
-                                value="@candidate.Index">@candidate.SuggestedName (@candidate.Protocol · @Server(candidate.Server, candidate.ServerPort))
-                            </option>
-                        }
-                    </select>
-                }
-
-                <div class="d-grid gap-2">
-                    @foreach (var candidate in preview.Candidates.Where(c => preview.Candidates.Count == 1 || c.Index == _candidateIndex))
-                    {
-                        <article class="border rounded p-2"><strong>@candidate.SuggestedName</strong>
-                            · @candidate.Protocol · @Server(candidate.Server, candidate.ServerPort)<br/>Transport: @Display(candidate.Transport) ·
-                            Security: @Display(candidate.Security) · Source: @Display(candidate.SourceTag)
-                            @if (candidate.Warnings.Count > 0)
-                            {
-                                <ul class="mb-0">@foreach (var warning in candidate.Warnings)
-                                    {
-                                        <li>@warning</li>
-                                    }
-                                </ul>
-                            }
-                        </article>
-                    }
-                </div>
+                <pre class="border rounded p-2 mb-0"><code>@secret</code></pre>
             }
-        </section>
+        </AuthorizeView>
     }
+    <AuthorizeView Policy="Settings.Manage" Context="importAuth">
+        @if (!HasProxy || _replacing)
+        {
+            <ExternalProxyImport RouterApi="RouterApi" Imported="AssignAsync"
+                                 Cancel="@(_replacing ? EventCallback.Factory.Create(this, CancelReplace) : default)"/>
+        }
+    </AuthorizeView>
     <section aria-label="External proxy node scope">
         <div class="field"><label class="form-label" for="external-proxy-scope">Node scope</label>
             <select id="external-proxy-scope" class="form-select" value="@Target.NodeScope" @onchange="ScopeChanged">
@@ -140,111 +71,85 @@
 @code {
     [Parameter][EditorRequired] public ExternalProxyExitTarget Target { get; set; } = new();
     [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
-    [Parameter][EditorRequired] public IReadOnlyList<ExternalProxySummaryResponse> Proxies { get; set; } = [];
     [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
-    [Parameter] public EventCallback OnProxiesChanged { get; set; }
+    [Parameter][EditorRequired] public RouterExit Exit { get; set; } = default!;
     [Parameter] public EventCallback Changed { get; set; }
 
-    private string? _error;
-    private bool _panelOpen, _reimport;
-    private string _name = string.Empty, _input = string.Empty;
-    private ExternalProxyPreviewResponse? _preview;
-    private int _candidateIndex;
-    private ExternalProxySummaryResponse? SelectedProxy => Proxies.FirstOrDefault(proxy => proxy.Id == Target.ExternalProxyId);
+    private bool _replacing;
+    private bool _loadingSecret;
+    private Guid _proxyId;
+    private int _secretRequest;
+    private string? _secret;
+    private string? _secretError;
+    private bool HasProxy => Target.HasSecret || !string.IsNullOrWhiteSpace(Target.OutboundJson);
 
-    private static string Server(string? host, int? port)
+    protected override void OnParametersSet()
     {
-        return $"{host ?? "?"}:{port?.ToString() ?? "?"}";
+        if (_proxyId == Exit.Id) return;
+        _proxyId = Exit.Id;
+        ClearSecret();
+        _replacing = false;
     }
 
-    private static string Display(string? value)
+    private void CancelReplace()
     {
-        return string.IsNullOrWhiteSpace(value) ? "None" : value;
+        _replacing = false;
     }
 
-    private async Task SelectProxy(ChangeEventArgs args)
+    private async Task AssignAsync(ExternalProxyCandidateResponse proxy)
     {
-        if (Guid.TryParse(args.Value?.ToString(), out var id)) Target.ExternalProxyId = id;
+        Target.Protocol = proxy.Protocol;
+        Target.Endpoint = proxy.Endpoint;
+        Target.OutboundJson = proxy.OutboundJson;
+        Target.HasSecret = true;
+        if (string.IsNullOrWhiteSpace(Exit.Name)) Exit.Name = proxy.Name;
+        ClearSecret();
+        _replacing = false;
         await Changed.InvokeAsync();
     }
 
-    private void OpenImport()
+    private async Task ShowSecretAsync()
     {
-        _reimport = false;
-        _panelOpen = true;
-        _preview = null;
-        _name = _input = string.Empty;
-        _error = null;
-    }
-
-    private void OpenReimport()
-    {
-        _reimport = true;
-        _panelOpen = true;
-        _preview = null;
-        _name = SelectedProxy?.Name ?? string.Empty;
-        _input = string.Empty;
-        _error = null;
-    }
-
-    private void ClosePanel()
-    {
-        _panelOpen = false;
-    }
-
-    private async Task PreviewAsync()
-    {
-        _error = null;
+        var request = ++_secretRequest;
+        var id = Exit.Id;
+        _loadingSecret = true;
+        _secretError = null;
         try
         {
-            _preview = await RouterApi.PreviewExternalProxyAsync(new ExternalProxyPreviewRequest { Input = _input });
-            if (_preview.Candidates.Count > 0) _candidateIndex = _preview.Candidates[0].Index;
+            var secret = Target.OutboundJson is { Length: > 0 } outbound
+                    ? FormatJson(outbound)
+                    : (await RouterApi.GetExternalProxySecretAsync(id)).OutboundJson;
+            if (request == _secretRequest && id == Exit.Id) _secret = secret;
         }
-        catch (ApplicationServiceException ex)
+        catch (ApplicationServiceException exception)
         {
-            _error = ex.Message;
+            if (request == _secretRequest) _secretError = exception.Message;
+        }
+        finally
+        {
+            if (request == st) ingSecret = false;
         }
     }
 
-    private async Task ImportAsync()
+    pc stFormatJson(string outbound)
     {
-        if (_preview is null) return;
-        _error = null;
-        var request = new ExternalProxyImportRequest { Name = string.IsNullOrWhiteSpace(_name) ? null : _name, Input = _input, CandidateIndex = _candidateIndex };
-        try
-        {
-            if (_reimport) await RouterApi.ReimportExternalProxyAsync(Target.ExternalProxyId, request);
-            else
-            {
-                var imported = await RouterApi.ImportExternalProxyAsync(request);
-                Target.ExternalProxyId = imported.Id;
-                await Changed.InvokeAsync();
-            }
-
-            await OnProxiesChanged.InvokeAsync();
-            _panelOpen = false;
-        }
-        catch (ApplicationServiceException ex)
-        {
-            _error = ex.Message;
-        }
+        using var json = JsonDocument.nd);
+        return JsonSerializer.Serialize(json.RootElement, IndentedJson);
     }
 
-    private async Task DeleteAsync()
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
+    private void ClearSecret()
     {
-        if (SelectedProxy is null) return;
-        _error = null;
-        try
-        {
-            await RouterApi.DeleteExternalProxyAsync(Target.ExternalProxyId);
-            Target.ExternalProxyId = Guid.Empty;
-            await OnProxiesChanged.InvokeAsync();
-            await Changed.InvokeAsync();
-        }
-        catch (ApplicationServiceException ex)
-        {
-            _error = ex.Message;
-        }
+        _secretRequest++;
+        _secret = null;
+        _secretError = null;
+        _loadingSecret = false;
+    }
+
+    public void Dispose()
+    {
+        ClearSecret();
     }
 
     private async Task ScopeChanged(ChangeEventArgs args)

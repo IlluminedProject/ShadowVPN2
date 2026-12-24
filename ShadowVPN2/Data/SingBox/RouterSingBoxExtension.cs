@@ -21,8 +21,7 @@ public sealed class RouterSingBoxExtension(
     RouterRuntimeService runtimeService,
     RouterRuleSetSynchronizer ruleSetSynchronizer,
     WarpAccountService warpAccountService,
-    NodeWarpPoolService warpPoolService,
-    ExternalProxyService externalProxyService) : ISingBoxExtension {
+    NodeWarpPoolService warpPoolService) : ISingBoxExtension {
     public const string RuleSetDirectory = "/data/router/rulesets";
     private RouterCompilation? appliedCompilation;
     private RouterConfiguration? appliedRouter;
@@ -57,13 +56,7 @@ public sealed class RouterSingBoxExtension(
         var localWarpState = warpPoolService.State;
         var warpAccountIds = localWarpState?.AccountIds ?? [];
         var warpAccounts = await warpAccountService.LoadAsync(warpAccountIds, cancellationToken);
-        var externalProxyIds = router.Exits
-            .Select(exit => exit.Target)
-            .OfType<ExternalProxyExitTarget>()
-            .Select(target => target.ExternalProxyId)
-            .Distinct();
-        var externalProxies = await externalProxyService.LoadAsync(externalProxyIds, cancellationToken);
-        compilation = compiler.Compile(router, localNodeId, nodes, warpAccounts, externalProxies,
+        compilation = compiler.Compile(router, localNodeId, nodes, warpAccounts,
             localWarpState, global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword,
             runtimeEndpoint.ProbePort, runtimeEndpoint.Secret, FindInterface, ruleSets, applicableRules);
 

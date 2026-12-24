@@ -14,13 +14,19 @@ public sealed class RouterSettingsService(
     GlobalConfigurationService globalConfigurationService,
     RouterSettingsValidator validator,
     RouterRuleSetSynchronizer ruleSetSynchronizer) {
-    public async Task<RouterSettingsResponse> GetAsync(CancellationToken cancellationToken = default) {
+    private static readonly JsonSerializerOptions IndentedJson = new() { WriteIndented = true };
+
+    public async Task<RouterSettingsResponse> GetAsync(CancellationToken cancellationToken = default,
+        bool includeSecrets = false) {
         var configuration = await globalConfigurationService.GetAsync(cancellationToken);
         return new RouterSettingsResponse {
             Enabled = configuration.Router.Enabled,
             RelayPort = configuration.Router.RelayPort,
             DefaultProbeUrl = configuration.Router.DefaultProbeUrl,
-            Exits = configuration.Router.Exits,
+            Exits = configuration.Router.Exits.Select(exit => exit.Target is ExternalProxyExitTarget proxy
+                ? CopyExit(exit, proxy, proxy.Protocol, proxy.Endpoint, includeSecrets ? proxy.OutboundJson : null,
+                    !string.IsNullOrWhiteSpace(proxy.OutboundJson))
+                : exit).ToList(),
             Groups = configuration.Router.Groups,
             Rules = configuration.Router.Rules,
             RuleSetSources = configuration.Router.RuleSetSources,
@@ -50,7 +56,7 @@ public sealed class RouterSettingsService(
                 Enabled = request.Router.Enabled,
                 RelayPort = request.Router.RelayPort,
                 DefaultProbeUrl = request.Router.DefaultProbeUrl,
-                Exits = request.Router.Exits,
+                Exits = request.Router.Exits.Select(exit => PrepareExit(exit, configuration.Router.Exits)).ToList(),
                 Groups = request.Router.Groups,
                 Rules = request.Router.Rules,
                 RuleSetSources = request.Router.RuleSetSources,
@@ -59,6 +65,58 @@ public sealed class RouterSettingsService(
             };
             GlobalConfigurationValidator.Validate(configuration);
         }
+    }
+
+    public async Task<ExternalProxySecretResponse> GetExternalProxySecretAsync(Guid exitId, CancellationToken token) {
+        var config = await globalConfigurationService.GetAsync(token);
+        var proxy = FindProxy(config.Router.Exits, exitId);
+        if (proxy is null || string.IsNullOrWhiteSpace(proxy.OutboundJson)) {
+            throw new AppException(StatusCodes.Status404NotFound,
+                "This router exit has no saved external proxy secret.");
+        }
+
+        using var json = JsonDocument.Parse(proxy.OutboundJson);
+        return new ExternalProxySecretResponse(exitId, proxy.Protocol, proxy.Endpoint,
+            JsonSerializer.Serialize(json.RootElement, IndentedJson));
+    }
+
+    private static ExternalProxyExitTarget? FindProxy(List<RouterExit> exits, Guid exitId) {
+        return exits.Find(exit => exit.Id == exitId)?.Target as ExternalProxyExitTarget;
+    }
+
+    private static RouterExit PrepareExit(RouterExit exit, List<RouterExit> savedExits) {
+        if (exit.Target is not ExternalProxyExitTarget proxy) return exit;
+        if (string.IsNullOrWhiteSpace(proxy.OutboundJson)) {
+            var saved = FindProxy(savedExits, exit.Id);
+            if (saved is null || string.IsNullOrWhiteSpace(saved.OutboundJson)) {
+                throw new AppException(StatusCodes.Status400BadRequest,
+                    "Import an external proxy before saving this exit.");
+            }
+
+            return CopyExit(exit, proxy, saved.Protocol, saved.Endpoint, saved.OutboundJson, true);
+        }
+
+        try {
+            var candidate = ExternalProxyParser.NormalizeOutbound(proxy.OutboundJson);
+            return CopyExit(exit, proxy, candidate.Protocol, ExternalProxyParser.Endpoint(candidate),
+                candidate.OutboundJson, true);
+        }
+        catch (Exception exception) when (exception is ArgumentException or JsonException or InvalidOperationException
+                                              or FormatException) {
+            throw new AppException(StatusCodes.Status400BadRequest, "Invalid sing-box external proxy outbound.");
+        }
+    }
+
+    private static RouterExit CopyExit(RouterExit exit, ExternalProxyExitTarget proxy, string protocol,
+        string endpoint, string? outboundJson, bool hasSecret) {
+        return new RouterExit {
+            Id = exit.Id,
+            Name = exit.Name,
+            Target = new ExternalProxyExitTarget {
+                Protocol = protocol, Endpoint = endpoint, OutboundJson = outboundJson, HasSecret = hasSecret,
+                NodeScope = proxy.NodeScope, NodeIds = proxy.NodeIds is null ? [] : [.. proxy.NodeIds]
+            }
+        };
     }
 
     public async Task<JsonElement> GetRuleSetTagAsync(Guid sourceId, string tag,

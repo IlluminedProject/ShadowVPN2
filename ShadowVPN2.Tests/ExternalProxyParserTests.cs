@@ -2,11 +2,23 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ShadowVPN2.Data.Routing;
+using ShadowVPN2.Exceptions;
 using Xunit;
 
 namespace ShadowVPN2.Tests;
 
 public sealed class ExternalProxyParserTests {
+    [Theory]
+    [InlineData("123", "1080")]
+    [InlineData("{}", "1080")]
+    [InlineData("\"proxy.example\"", "\"1080\"")]
+    [InlineData("\"proxy.example\"", "1080.5")]
+    public void Rejects_outbounds_with_incorrect_endpoint_json_types(string server, string port) {
+        var input = $$"""{"type":"socks","server":{{server}},"server_port":{{port}}}""";
+        var error = Assert.Throws<AppException>(() => ExternalProxyParser.ParseCandidates(input));
+        Assert.Equal(400, error.StatusCode);
+    }
+
     [Fact]
     public void Parses_vless_reality_uri_and_decodes_fragment() {
         var result = ExternalProxyParser.Parse(
