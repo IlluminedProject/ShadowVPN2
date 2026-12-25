@@ -253,7 +253,7 @@
     private DotNetObjectReference<RouterPolicyDrawer>? _reorderReference;
     private bool _reorderAttached;
     private (Guid TierId, bool Include)? _openList;
-    private readonly int _highlightedSuggestion = -1;
+    private int _highlightedSuggestion = -1;
     private readonly Dictionary<(Guid TierId, bool Include), string> _drafts = [];
     private readonly HashSet<Guid> _expandedExclude = [];
     private readonly Dictionary<RouterPolicyTier, Guid> _tierIds = new(ReferenceEqualityComparer.Instance);
@@ -315,24 +315,47 @@
         return new RouterPolicyPreview(new RouterPolicyTierResolution(included.Distinct().ToArray(), excluded.Distinct().ToArray()), expanded);
     }
 
-    private string PreviewCandidateLabel(RouterPolicyCandidate candidate) => candidate.Atomic.Exit is { } exit
-        ? $"{Names.Exit(exit)}{(candidate.ViaNodeId is {
-    } nodeId? $" via {NodeName(nodeId)}" : string.Empty)
-}
+    private string PreviewCandidateLabel(RouterPolicyCandidate candidate)
+    {
+        if (candidate.Atomic.Exit is { } exit)
+        {
+            var label = Names.Exit(exit);
+            return candidate.ViaNodeId is { } viaNodeId
+                ? $"{label} via {NodeName(viaNodeId)}"
+                : label;
+        }
 
-"
-: candidate.ViaNodeId is { } via ? $"{NodeName(candidate.Atomic.Id)} via {NodeName(via)}" : NodeName(candidate.Atomic.Id);
-private string DisplayAtomic(RouterPolicyResolvedAtomic atomic) => atomic.Exit is { } exit ? Names.Exit(exit) : NodeName(atomic.Id);
-private string NodeName(Guid id) => Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? id.ToString("D");
-private string DisplayExpression(string expression) => string.Join(" | ", expression.Split('|', StringSplitOptions.TrimEntries).Select(alternative => string.Join(" + ", alternative.Split('+', StringSplitOptions.TrimEntries).Select(DisplayAtom))));
-private string DisplayAtom(string atom)
-{
-if (atom.StartsWith('@') && Guid.TryParse(atom[1..], out var policyId)) return $"
-@{ Policies.FirstOrDefault(policy => policy.Id == policyId)?.Name ?? policyId.ToString("D") }
-";
-if (atom.StartsWith("node:", StringComparison.OrdinalIgnoreCase) && Guid.TryParse(atom[5..], out var nodeId)) return $"Node · {NodeName(nodeId)}";
-if (atom.StartsWith("exit:", StringComparison.OrdinalIgnoreCase) && Guid.TryParse(atom[5..], out var exitId)) return $"Exit · {Names.Exit(Exits.FirstOrDefault(exit => exit.Id == exitId) ?? new RouterExit { Id = exitId })}";
-return atom switch { "type:node" => "All nodes", "type:proxy" => "All proxies", "type:warp" => "All WARP", "type:direct" => "All direct", _ => atom };
+        return candidate.ViaNodeId is { } remoteNodeId
+            ? $"{NodeName(candidate.Atomic.Id)} via {NodeName(remoteNodeId)}"
+            : NodeName(candidate.Atomic.Id);
+    }
+
+    private string DisplayAtomic(RouterPolicyResolvedAtomic atomic)
+    {
+        return atomic.Exit is { } exit ? Names.Exit(exit) : NodeName(atomic.Id);
+    }
+
+    private string NodeName(Guid id)
+    {
+        return Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? id.ToString("D");
+    }
+
+    private string DisplayExpression(string expression)
+    {
+        return string.Join(" | ", expression.Split('|', StringSplitOptions.TrimEntries).Select(alternative => string.Join(" + ", alternative.Split('+', StringSplitOptions.TrimEntries).Select(DisplayAtom))));
+    }
+
+    private string DisplayAtom(string atom)
+    {
+        if (atom.StartsWith('@') && Guid.TryParse(atom[1..], out var policyId))
+            return $"@{Policies.FirstOrDefault(policy => policy.Id == policyId)?.Name ?? policyId.ToString("D")}";
+        if (atom.StartsWith("node:", StringComparison.OrdinalIgnoreCase) && Guid.TryParse(atom[5..], out var nodeId)) return $"Node · {NodeName(nodeId)}";
+        if (atom.StartsWith("exit:", StringComparison.OrdinalIgnoreCase) && Guid.TryParse(atom[5..], out var exitId))
+        {
+            var exit = Exits.FirstOrDefault(item => item.Id == exitId) ?? new RouterExit { Id = exitId };
+            return $"Exit · {Names.Exit(exit)}";
+        }
+        return atom switch { "type:node" => "All nodes", "type:proxy" => "All proxies", "type:warp" => "All WARP", "type:direct" => "All direct", _ => atom };
 }
 
 private IEnumerable<(string Group, string Value, string Label, string Hint)> Suggestions =>
@@ -340,25 +363,34 @@ Exits.Select(exit => ("Exits", $"exit:{exit.Id:D}", Names.Exit(exit), ExitHint(e
 .Concat(Nodes.Select(node => ("Nodes", $"node:{node.NodeId:D}", node.Name, "Node")))
 .Concat(Exits.SelectMany(exit => exit.Tags.Select(tag => ("Tags", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", "Tag"))))
 .Concat(NodeTags.SelectMany(item => item.Tags.Select(tag => ("Tags", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", "Tag"))))
-.Concat(Policies.Where(policy => policy.Id != Policy.Id).Select(policy => ("Policies", $"
-@{
-    policy.Id:D
-}
-", policy.Name, "Policy")))
+    .Concat(Policies.Where(policy => policy.Id != Policy.Id).Select(policy => ("Policies", $"@{policy.Id:D}", policy.Name, "Policy")))
 .Concat(new[] { ("type:node", "All nodes", "type:node"), ("type:proxy", "All proxies", "type:proxy"), ("type:warp", "All WARP", "type:warp"), ("type:direct", "All direct", "type:direct") }
 .Select(item => ("Types", item.Item1, item.Item2, item.Item3)))
 .Concat(KnownProtocols().Select(protocol => ("Types", $"proto:{protocol}", $"proto:{protocol}", $"proto:{protocol}")))
 .DistinctBy(item => item.Item2, StringComparer.OrdinalIgnoreCase);
 
 private string GetDraft(RouterPolicyTier tier, bool include) => _drafts.GetValueOrDefault((TierId(tier), include), string.Empty);
-private void OpenSuggestions(RouterPolicyTier tier, bool include) { _openList = (TierId(tier), include); _highlightedSuggestion = -1; }
+
+private void OpenSuggestions(RouterPolicyTier tier, bool include)
+{
+_openList = (TierId(tier), include);
+_highlightedSuggestion = -1;
+}
+
 private void CloseSuggestions(FocusEventArgs _) => _openList = null;
-private void SetDraft(RouterPolicyTier tier, bool include, string? value) { _drafts[(TierId(tier), include)] = value ?? string.Empty; _openList = (TierId(tier), include); _highlightedSuggestion = -1; }
+
+private void SetDraft(RouterPolicyTier tier, bool include, string? value)
+{
+_drafts[(TierId(tier), include)] = value ?? string.Empty;
+_openList = (TierId(tier), include);
+_highlightedSuggestion = -1;
+}
+
 private async Task HandleInputKey(KeyboardEventArgs args, RouterPolicyTier tier, bool include)
 {
 var visible = VisibleSuggestions(tier, include).ToArray();
 if (args.Key == "Escape") { _openList = null; return; }
-if (args.Key == "ArrowDown" || args.Key == "ArrowUp")
+if (args.Key is "ArrowDown" or "ArrowUp")
 {
 if (visible.Length == 0) return;
 _openList = (TierId(tier), include);
@@ -367,6 +399,7 @@ _highlightedSuggestion = args.Key == "ArrowDown"
 : (_highlightedSuggestion <= 0 ? visible.Length - 1 : _highlightedSuggestion - 1);
 return;
 }
+
 if (args.Key is not ("Enter" or ",") || _openList != (TierId(tier), include)) return;
 var draft = GetDraft(tier, include).Trim();
 var prefix = draft.Contains('+') ? draft[..(draft.LastIndexOf('+') + 1)] + " " : string.Empty;
@@ -376,38 +409,63 @@ var match = _highlightedSuggestion >= 0 && _highlightedSuggestion < visible.Leng
 : Suggestions.FirstOrDefault(item => item.Value.Equals(term, StringComparison.OrdinalIgnoreCase) || item.Label.Equals(term, StringComparison.OrdinalIgnoreCase));
 await AddExpressionAsync(tier, include, string.IsNullOrEmpty(match.Value) ? draft : prefix + match.Value);
 }
+
 private async Task AddExpressionAsync(RouterPolicyTier tier, bool include, string expression)
 {
 var list = include ? tier.Include : tier.Exclude;
 if (!ContainsCanonical(list, expression)) list.Add(expression);
-_drafts[(TierId(tier), include)] = string.Empty; _openList = null; _highlightedSuggestion = -1;
+_drafts[(TierId(tier), include)] = string.Empty;
+_openList = null;
+_highlightedSuggestion = -1;
 await NotifyChanged();
 }
-private async Task RemoveExpressionAsync(RouterPolicyTier tier, bool include, string expression) { (include ? tier.Include : tier.Exclude).Remove(expression); await NotifyChanged(); }
-private void ExpandExclude(RouterPolicyTier tier) { _expandedExclude.Add( TierId(tier)); _openList = ( TierId(tier), false); }
-private void AddTier() { Policy.Tiers.Add(new RouterPolicyTier { Mode = RouterPolicyTierMode.UrlTest, MeshStrategy = RouterPolicyMeshStrategy.LocalFirst }); _ = NotifyChanged(); }
-private void RemoveTier(RouterPolicyTier tier) { if (Policy.Tiers.Count > 1) { Policy.Tiers.Remove(tier); _ = NotifyChanged(); } }
+
+private async Task RemoveExpressionAsync(RouterPolicyTier tier, bool include, string expression)
+{
+(include ? tier.Include : tier.Exclude).Remove(expression);
+await NotifyChanged();
+}
+
+private void ExpandExclude(RouterPolicyTier tier)
+{
+_expandedExclude.Add(TierId(tier));
+_openList = (TierId(tier), false);
+}
+
+private void AddTier()
+{
+Policy.Tiers.Add(new RouterPolicyTier { Mode = RouterPolicyTierMode.UrlTest, MeshStrategy = RouterPolicyMeshStrategy.LocalFirst });
+_ = NotifyChanged();
+}
+
+private void RemoveTier(RouterPolicyTier tier)
+{
+if (Policy.Tiers.Count > 1) { Policy.Tiers.Remove(tier); _ = NotifyChanged(); }
+}
+
 [JSInvokable]
 public async Task ReorderTierAsync(string tierId, int targetIndex)
 {
 if (!Guid.TryParse(tierId, out var id)) return;
 var from = Policy.Tiers.FindIndex(tier => TierId(tier) == id);
 if (from < 0 || targetIndex < 0 || targetIndex >= Policy.Tiers.Count || from == targetIndex) return;
-var tier = Policy.Tiers[from]; Policy.Tiers.RemoveAt(from); Policy.Tiers.Insert(targetIndex, tier);
+var tier = Policy.Tiers[from];
+Policy.Tiers.RemoveAt(from);
+Policy.Tiers.Insert(targetIndex, tier);
 await NotifyChanged();
 }
+
 private IEnumerable<(string Group, string Value, string Label, string Hint)> VisibleSuggestions(RouterPolicyTier tier, bool include)
 {
 var input = GetDraft(tier, include);
 var prefix = input.Contains('+') ? input[..(input.LastIndexOf('+') + 1)] + " " : string.Empty;
 var term = input.Contains('+') ? input[(input.LastIndexOf('+') + 1)..].Trim() : input.Trim();
 var current = include ? tier.Include : tier.Exclude;
-return Suggestions.Where(option => !ContainsCanonical(current, prefix + option.Value) &&
-(term.Length == 0 || option.Label.Contains(term, StringComparison.OrdinalIgnoreCase) || option.Value.Contains(term, StringComparison.OrdinalIgnoreCase)) &&
-(!option.Value.StartsWith("proto:", StringComparison.OrdinalIgnoreCase) ||
-term.StartsWith("proto:", StringComparison.OrdinalIgnoreCase) ||
-Exits.Any(exit => exit.Target is ExternalProxyExitTarget proxy &&
-string.Equals(proxy.Protocol, option.Value[6..], StringComparison.OrdinalIgnoreCase))));
+return Suggestions.Where(option => !ContainsCanonical(current, prefix + option.Value)
+&& (term.Length == 0 || option.Label.Contains(term, StringComparison.OrdinalIgnoreCase) || option.Value.Contains(term, StringComparison.OrdinalIgnoreCase))
+&& (!option.Value.StartsWith("proto:", StringComparison.OrdinalIgnoreCase)
+|| term.StartsWith("proto:", StringComparison.OrdinalIgnoreCase)
+|| Exits.Any(exit => exit.Target is ExternalProxyExitTarget proxy && string.Equals(proxy.Protocol, option.Value[6..], StringComparison.OrdinalIgnoreCase))));
 }
 
 private bool ContainsCanonical(IEnumerable
@@ -430,6 +488,10 @@ private bool ContainsCanonical(IEnumerable
         .Where(protocol => protocol.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase);
 
         private Task NotifyChanged() => Changed.InvokeAsync();
-        private Task NormalizeProbeUrl() { if (string.IsNullOrWhiteSpace(Policy.ProbeUrlOverride))
-        Policy.ProbeUrlOverride = null; return NotifyChanged(); }
+
+        private Task NormalizeProbeUrl()
+        {
+        if (string.IsNullOrWhiteSpace(Policy.ProbeUrlOverride)) Policy.ProbeUrlOverride = null;
+        return NotifyChanged();
+        }
         }

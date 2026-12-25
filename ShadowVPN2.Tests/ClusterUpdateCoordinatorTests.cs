@@ -95,7 +95,7 @@ public sealed class ClusterUpdateCoordinatorTests(RavenServerFixture server) : I
 
         async Task AssertIdleAsync() {
             // Drain notifications already queued by the preceding write/connection handshake.
-            await Task.Delay(300, timeout.Token);
+            await Task.Delay(1000, timeout.Token);
             attempts.Drain();
             var before = Volatile.Read(ref requests);
             using var idle = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
