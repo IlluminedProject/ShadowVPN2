@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging.Abstractions;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using ShadowVPN2.Data.Migrations;
 using ShadowVPN2.Contracts.Routing;
@@ -44,7 +43,7 @@ public sealed class RouterPolicyMigrationTests(RavenServerFixture server) : ICla
         Assert.Equal(3000, (int?)migratedPolicy["ProbeTimeoutMs"]);
         var tiers = Assert.IsType<JArray>(migratedPolicy["Tiers"]);
         var tier = Assert.IsType<JObject>(tiers[0]);
-        var include = Assert.IsType<JArray>(tier["Include"]);
+        var include = Assert.IsType<JArray>(tier!["Include"]);
         Assert.Equal($"node:{nodeId:D}", (string?)include[0]);
         Assert.Equal($"exit:{proxyExitId:D}", (string?)include[1]);
         Assert.Single(router["Exits"]!);
@@ -56,7 +55,7 @@ public sealed class RouterPolicyMigrationTests(RavenServerFixture server) : ICla
     }
 
     [Fact]
-    public void Transition_reads_legacy_routes_without_changing_their_stored_representation() {
+    public void Migrated_routes_preserve_local_and_backup_fallbacks() {
         var exitId = Guid.NewGuid();
         var backupGroupId = Guid.NewGuid();
         var document = JObject.Parse($$"""
@@ -66,6 +65,7 @@ public sealed class RouterPolicyMigrationTests(RavenServerFixture server) : ICla
                 "Rules": [{ "Route": { "Kind": "Exit", "TargetId": "{{exitId:D}}", "FailureAction": "BackupGroup", "BackupGroupId": "{{backupGroupId:D}}" } }]
             } }
             """);
+        RouterPolicyMigration.Transform(document);
         var entity = document.ToObject<EntityGlobalConfiguration>()!;
         Assert.Equal(RouterRouteKind.Policy, entity.Router.DefaultRoute.Kind);
         var defaultPolicy = Assert.Single(entity.Router.Policies, policy => policy.Id == entity.Router.DefaultRoute.TargetId);
@@ -75,18 +75,9 @@ public sealed class RouterPolicyMigrationTests(RavenServerFixture server) : ICla
         Assert.Equal(2, backupPolicy.Tiers.Count);
         Assert.Equal($"exit:{exitId:D}", Assert.Single(backupPolicy.Tiers[1].Include));
 
-        entity.PanelPath = "/changed";
-        var saved = JObject.Parse(JsonConvert.SerializeObject(entity));
-        Assert.Equal("/changed", (string?)saved["PanelPath"]);
-        Assert.True(JToken.DeepEquals(document["Router"], saved["Router"]));
-
+        var policyId = entity.Router.DefaultRoute.TargetId;
         RouterPolicyMigration.Transform(document);
-        var contracted = document.ToObject<EntityGlobalConfiguration>()!;
-        Assert.Equal(entity.Router.DefaultRoute.TargetId, contracted.Router.DefaultRoute.TargetId);
-        var contractedStorage = JObject.Parse(JsonConvert.SerializeObject(contracted));
-        Assert.Null(contractedStorage["Router"]!["Groups"]);
-        Assert.Equal(RouterRouteKind.Policy,
-            contractedStorage.ToObject<EntityGlobalConfiguration>()!.Router.DefaultRoute.Kind);
+        Assert.Equal(policyId, document.ToObject<EntityGlobalConfiguration>()!.Router.DefaultRoute.TargetId);
     }
 
     [RavenServerFact]
@@ -109,15 +100,8 @@ public sealed class RouterPolicyMigrationTests(RavenServerFixture server) : ICla
         var runner = new RavenMigrationRunner(store, [new RouterPolicyMigration()],
             new RavenMigrationLock(store, NullLogger<RavenMigrationLock>.Instance),
             NullLogger<RavenMigrationRunner>.Instance);
-        await runner.RunAsync(5, timeout.Token);
-        using (var transition = store.OpenAsyncSession()) {
-            var stored = await transition.LoadAsync<JObject>(EntityGlobalConfiguration.ConfigurationDocumentId,
-                timeout.Token);
-            Assert.NotNull(stored["Router"]!["Groups"]);
-        }
-
-        await runner.RunAsync(int.MaxValue, timeout.Token);
-        await runner.RunAsync(5, timeout.Token);
+        await runner.RunAsync(timeout.Token);
+        await runner.RunAsync(timeout.Token);
 
         using var verify = store.OpenAsyncSession();
         var entity = await verify.LoadAsync<EntityGlobalConfiguration>(

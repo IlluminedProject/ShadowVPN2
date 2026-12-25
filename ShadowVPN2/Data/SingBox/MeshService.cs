@@ -148,8 +148,7 @@ public sealed class MeshService(
         if (string.IsNullOrEmpty(local.AwgPrivateKey))
             throw new InvalidOperationException("Local mesh private key is unavailable.");
         using var session = documentStore.OpenAsyncSession();
-        var global = await session.LoadAsync<EntityGlobalConfiguration>(
-            EntityGlobalConfiguration.ConfigurationDocumentId, ct);
+        var global = await session.LoadAsync<MeshConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId, ct);
         var nodes = await session.Advanced
             .LoadStartingWithAsync<EntityClusterNode>("EntityClusterNodes/", pageSize: int.MaxValue, token: ct);
         var localNode = nodes.FirstOrDefault(node => node.NodeId == local.NodeId);
@@ -167,6 +166,10 @@ public sealed class MeshService(
         var config = Build(nodeNumber, local.AwgPrivateKey, global?.AwgSettings, peers);
         await ApplyConfigAsync(config, ct);
         return nodeNumber;
+    }
+
+    private sealed class MeshConfiguration {
+        public AwgGlobalSettings AwgSettings { get; set; } = AwgGlobalSettings.CreateForCluster();
     }
 
     private async Task ApplyConfigAsync(SingBoxConfig config, CancellationToken ct) {

@@ -7,7 +7,6 @@ using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure.Authentication;
 using ShadowVPN2.Infrastructure.Configurations;
-using ShadowVPN2.Infrastructure.RavenDb.Configurations;
 using ShadowVPN2.Infrastructure.RavenDb.Migrations;
 using TruePath.SystemIo;
 
@@ -109,7 +108,6 @@ public sealed class ApplicationBootstrapper(
     private async Task RunMigrationsAsync() {
         var runner = services.GetRequiredService<RavenMigrationRunner>();
         var cancellationToken = services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
-        var options = services.GetRequiredService<IOptions<RavenDbOptions>>().Value;
-        await runner.RunAsync(options.ApplyRouterPolicyMigration ? int.MaxValue : 5, cancellationToken);
+        await runner.RunAsync(cancellationToken);
     }
 }

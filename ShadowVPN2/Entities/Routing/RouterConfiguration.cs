@@ -1,12 +1,9 @@
 using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using ShadowVPN2.Contracts.Routing;
 
 namespace ShadowVPN2.Entities.Routing;
 
 public sealed class RouterConfiguration {
-    internal JObject? LegacyStorage { get; set; }
-
     public bool Enabled { get; set; }
     public int RelayPort { get; set; } = 18080;
     public string DefaultProbeUrl { get; set; } = "https://www.gstatic.com/generate_204";
