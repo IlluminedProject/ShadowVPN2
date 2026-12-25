@@ -7,7 +7,11 @@
             <h2 class="h4 mb-1">Routing rules</h2>
             <p class="text-body-secondary mb-0">Rules are evaluated from top to bottom, including disabled rules.</p>
         </div>
-        <button type="button" class="btn btn-primary" @onclick="AddRuleAsync">Add rule</button>
+        <AuthorizeView Policy="Settings.Manage">
+            <Authorized>
+                <button type="button" class="btn btn-primary" @onclick="AddRuleAsync">Add rule</button>
+            </Authorized>
+        </AuthorizeView>
     </header>
 
     <div class="router-rules__scope-chips" role="group" aria-label="Rule scope">
@@ -53,12 +57,19 @@
                             }
                         </td>
                         <td class="router-rule-row__toggle-cell">
-                            <div class="form-check form-switch router-rule-row__toggle">
-                                <InputCheckbox id="@($"rule-{rule.Id}-enabled")" class="form-check-input"
-                                               @bind-Value="rule.Enabled" @bind-Value:after="NotifyChanged" />
-                                <label class="visually-hidden"
-                                       for="@($"rule-{rule.Id}-enabled")">Enable @RouterDisplayNames.Rule(rule)</label>
-                            </div>
+                            <AuthorizeView Policy="Settings.Manage">
+                                <Authorized>
+                                    <div class="form-check form-switch router-rule-row__toggle">
+                                        <InputCheckbox id="@($"rule-{rule.Id}-enabled")" class="form-check-input"
+                                                       @bind-Value="rule.Enabled" @bind-Value:after="NotifyChanged"/>
+                                        <label class="visually-hidden"
+                                               for="@($"rule-{rule.Id}-enabled")">Enable @RouterDisplayNames.Rule(rule)</label>
+                                    </div>
+                                </Authorized>
+                                <NotAuthorized><span
+                                        class="badge text-bg-secondary">@(rule.Enabled ? "Enabled" : "Disabled")</span>
+                                </NotAuthorized>
+                            </AuthorizeView>
                         </td>
                         <td class="router-rule-row__content-cell">
                             <button type="button" class="router-rule-row__content" @onclick="() => OpenRule(rule)"
@@ -90,9 +101,14 @@
                             </button>
                         </td>
                         <td class="router-rule-row__action-cell">
-                            <button type="button" class="btn btn-sm btn-outline-danger"
+                            <AuthorizeView Policy="Settings.Manage">
+                                <Authorized>
+                                    <button type="button" class="btn btn-sm btn-outline-danger"
                                     aria-label="Delete @RouterDisplayNames.Rule(rule)"
-                                    @onclick="() => _pendingDelete = rule">Delete</button>
+                                            @onclick="() => _pendingDelete = rule">Delete
+                                    </button>
+                                </Authorized>
+                            </AuthorizeView>
                         </td>
                     </tr>
                 }
@@ -117,25 +133,33 @@
     </div>
 </section>
 
+<AuthorizeView Policy="Settings.Manage">
+    <Authorized>
 @if (_editingRule is not null)
 {
     <RouterRuleDrawer Rule="_editingRule"
                       Nodes="Nodes"
                       Sources="Model.RuleSetSources" Index="Index"
                       Exits="Model.Exits"
-                      Groups="Model.Groups"
+                      Policies="Model.Policies"
                       Changed="NotifyChanged"
                       DeleteRequested="RequestDeleteEditingRule"
                       Closed="CloseRuleDrawer" />
 }
+    </Authorized>
+</AuthorizeView>
 
+<AuthorizeView Policy="Settings.Manage">
+    <Authorized>
 @if (_editingDefault is not null)
 {
     <RouterDrawer Title="@DefaultDrawerTitle" OnClose="CloseDefaultDrawer">
-        <RouterRouteEditor Route="_editingDefault" Exits="Model.Exits" Groups="Model.Groups" Changed="NotifyChanged"
+        <RouterRouteEditor Route="_editingDefault" Policies="Model.Policies" Changed="NotifyChanged"
                            Label="Default route"/>
     </RouterDrawer>
 }
+    </Authorized>
+</AuthorizeView>
 
 @if (_pendingDelete is not null)
 {
@@ -288,7 +312,7 @@
 
     private string RouteLabel(RouterRoute route)
     {
-        return Names.Route(route, Model.Exits, Model.Groups);
+        return Names.Route(route, Model.Policies);
     }
 
     private string NodeName(Guid nodeId) => Nodes.FirstOrDefault(node => node.NodeId == nodeId)?.Name ?? nodeId.ToString();

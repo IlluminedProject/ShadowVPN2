@@ -8,7 +8,8 @@ public sealed class RouterConfiguration {
     public int RelayPort { get; set; } = 18080;
     public string DefaultProbeUrl { get; set; } = "https://www.gstatic.com/generate_204";
     public List<RouterExit> Exits { get; set; } = [];
-    public List<RouterGroup> Groups { get; set; } = [];
+    public List<RouterPolicy> Policies { get; set; } = [];
+    public List<RouterNodeTags> NodeTags { get; set; } = [];
     public List<RouterRule> Rules { get; set; } = [];
 
     [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]

@@ -54,7 +54,7 @@ public sealed class SingBoxRuntimeClient : IDisposable {
 
     public async Task<IReadOnlyList<RuntimeUserDto>> ReplaceInboundUsersAsync(string tag,
         IReadOnlyList<RuntimeUserDto> users, CancellationToken ct = default) {
-        var response = await http.PutAsJsonAsync($"runtime/inbounds/{Uri.EscapeDataString(tag)}/users",
+        using var response = await http.PutAsJsonAsync($"runtime/inbounds/{Uri.EscapeDataString(tag)}/users",
             new UsersResponse { Users = users.ToList() }, SerializerOptions, ct);
         await EnsureSuccessAsync(response, ct);
         var payload = await response.Content.ReadFromJsonAsync<UsersResponse>(SerializerOptions, ct);
@@ -71,7 +71,7 @@ public sealed class SingBoxRuntimeClient : IDisposable {
 
     public async Task<IReadOnlyList<WireGuardPeerDto>> ReplaceEndpointPeersAsync(string tag,
         IReadOnlyList<WireGuardPeerDto> peers, CancellationToken ct = default) {
-        var response = await http.PutAsJsonAsync($"runtime/endpoints/{Uri.EscapeDataString(tag)}/peers",
+        using var response = await http.PutAsJsonAsync($"runtime/endpoints/{Uri.EscapeDataString(tag)}/peers",
             new PeersResponse { Peers = peers.ToList() }, SerializerOptions, ct);
         await EnsureSuccessAsync(response, ct);
         var payload = await response.Content.ReadFromJsonAsync<PeersResponse>(SerializerOptions, ct);
@@ -133,19 +133,22 @@ public sealed class SingBoxRuntimeClient : IDisposable {
         await EnsureSuccessAsync(response, ct);
     }
 
-    public async Task PutSelectorsAsync(IReadOnlyList<SelectorOutboundConfig> selectors,
+    public async Task<IReadOnlyList<RuntimeFailoverSnapshotDto>> GetFailoversAsync(CancellationToken ct = default) {
+        using var response = await http.GetAsync("runtime/outbounds/failover", ct);
+        await EnsureSuccessAsync(response, ct);
+        var payload = await response.Content.ReadFromJsonAsync<RuntimeFailoversResponse>(SerializerOptions, ct);
+        return payload?.Failovers ?? [];
+    }
+
+    public async Task PutFailoversAsync(IReadOnlyList<FailoverOutboundConfig> failovers,
         CancellationToken ct = default) {
-        var payload = new RuntimeSelectorsRequest {
-            Selectors = selectors.Select(selector => new RuntimeSelectorDto {
-                Tag = selector.Tag, Outbounds = selector.Outbounds.ToList(), Default = selector.Default
-            }).ToList()
-        };
-        using var response = await http.PutAsJsonAsync("runtime/outbounds/selectors", payload, SerializerOptions, ct);
+        using var response = await http.PutAsJsonAsync("runtime/outbounds/failover",
+            new RuntimeFailoversRequest { Failovers = failovers }, SingBoxService.SerializerOptions, ct);
         await EnsureSuccessAsync(response, ct);
     }
 
-    public async Task DeleteSelectorAsync(string tag, CancellationToken ct = default) {
-        using var response = await http.DeleteAsync($"runtime/outbounds/selectors/{Uri.EscapeDataString(tag)}", ct);
+    public async Task DeleteFailoverAsync(string tag, CancellationToken ct = default) {
+        using var response = await http.DeleteAsync($"runtime/outbounds/failover/{Uri.EscapeDataString(tag)}", ct);
         await EnsureSuccessAsync(response, ct);
     }
 
@@ -165,14 +168,12 @@ public sealed class SingBoxRuntimeClient : IDisposable {
 
     public sealed class SingBoxRuntimeException(string message) : Exception(message);
 
-    private sealed class RuntimeSelectorsRequest {
-        [JsonPropertyName("selectors")] public IReadOnlyList<RuntimeSelectorDto> Selectors { get; init; } = [];
+    private sealed class RuntimeFailoversRequest {
+        [JsonPropertyName("failovers")] public IReadOnlyList<FailoverOutboundConfig> Failovers { get; init; } = [];
     }
 
-    private sealed class RuntimeSelectorDto {
-        [JsonPropertyName("tag")] public string Tag { get; init; } = null!;
-        [JsonPropertyName("outbounds")] public List<string> Outbounds { get; init; } = [];
-        [JsonPropertyName("default")] public string? Default { get; init; }
+    private sealed class RuntimeFailoversResponse {
+        [JsonPropertyName("failovers")] public List<RuntimeFailoverSnapshotDto> Failovers { get; init; } = [];
     }
 
     private sealed class RuntimeRouteRequest {
@@ -205,4 +206,36 @@ public sealed class WireGuardPeerDto {
     [JsonPropertyName("port")] public int? Port { get; set; }
     [JsonPropertyName("pre_shared_key")] public string? PreSharedKey { get; set; }
     [JsonPropertyName("reserved")] public List<int>? Reserved { get; set; }
+}
+
+public sealed class RuntimeFailoverSnapshotDto {
+    [JsonPropertyName("tag")] public string Tag { get; set; } = string.Empty;
+    [JsonPropertyName("runtime")] public bool Runtime { get; set; }
+    [JsonPropertyName("selected")] public string? Selected { get; set; }
+    [JsonPropertyName("active_tier")] public int? ActiveTier { get; set; }
+    [JsonPropertyName("fallback_active")] public bool FallbackActive { get; set; }
+    [JsonPropertyName("last_switch_at")] public DateTimeOffset? LastSwitchAt { get; set; }
+    [JsonPropertyName("tiers")] public List<RuntimeFailoverTierSnapshotDto> Tiers { get; set; } = [];
+}
+
+public sealed class RuntimeFailoverTierSnapshotDto {
+    [JsonPropertyName("index")] public int Index { get; set; }
+    [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
+    [JsonPropertyName("outbounds")] public List<RuntimeFailoverCandidateSnapshotDto> Outbounds { get; set; } = [];
+    [JsonPropertyName("candidates")] public List<RuntimeFailoverCandidateSnapshotDto> Candidates { get; set; } = [];
+}
+
+public sealed class RuntimeFailoverCandidateSnapshotDto {
+    [JsonPropertyName("tag")] public string Tag { get; set; } = string.Empty;
+    [JsonPropertyName("status")] public string Status { get; set; } = string.Empty;
+    [JsonPropertyName("delay_ms")] public int? DelayMilliseconds { get; set; }
+
+    [JsonPropertyName("consecutive_fails")]
+    public int ConsecutiveFails { get; set; }
+
+    [JsonPropertyName("consecutive_successes")]
+    public int ConsecutiveSuccesses { get; set; }
+
+    [JsonPropertyName("last_check_at")] public DateTimeOffset? LastCheckAt { get; set; }
+    [JsonPropertyName("last_error")] public string? LastError { get; set; }
 }

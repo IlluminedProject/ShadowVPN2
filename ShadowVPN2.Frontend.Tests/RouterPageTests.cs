@@ -34,7 +34,8 @@ public sealed class RouterPageTests {
         Assert.Equal("/admin/router", route.Template);
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterRulesTab)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterExitsTab)));
-        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterGroupsTab)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterPoliciesTab)));
+        Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterPolicyDrawer)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterRuleSetsTab)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterSettingsTab)));
         Assert.True(typeof(IComponent).IsAssignableFrom(typeof(RouterDrawer)));
@@ -77,7 +78,8 @@ public sealed class RouterPageTests {
 
         router.Rules[0].NodeScope = RouterRuleNodeScope.Exclude;
         router.Rules[0].NodeIds.Clear();
-        router.NodeDefaultRoutes[0].Route.Kind = RouterRouteKind.Exit;
+        router.NodeDefaultRoutes[0].Route.Kind = RouterRouteKind.Policy;
+        router.NodeDefaultRoutes[0].Route.TargetId = Guid.NewGuid();
         state.MarkDirty();
 
         var reset = state.Reset();

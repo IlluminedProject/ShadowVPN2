@@ -11,6 +11,11 @@ using Xunit;
 namespace ShadowVPN2.Frontend.Tests;
 
 public sealed class RouterSyncComponentTests : BunitContext {
+    public RouterSyncComponentTests() {
+        var authorization = AddAuthorization();
+        authorization.SetPolicies("Settings.Manage");
+    }
+
     [Fact]
     public void Rule_lists_line_errors_and_pending_references_then_reclassifies_on_index_update() {
         JSInterop.Mode = JSRuntimeMode.Loose;

@@ -238,11 +238,12 @@ log "3 entry sing-box proxy PID after failover=$PID_AFTER"
 
 set_probe primary exit-b 0 true
 apply_policy block
-assert_blocked "4a FailureAction Block"
+assert_blocked "4a Policy fallback Block"
 apply_policy local
-wait_sources "$ENTRY_IP" "4b FailureAction Local"
+wait_sources "$ENTRY_IP" "4b Policy fallback Local"
+set_probe primary exit-b 150 false
 apply_policy backup
-wait_sources "$EXIT_B_IP" "4c FailureAction BackupGroup fastest exit-b"
+wait_sources "$EXIT_B_IP" "4c Second policy tier via exit-b"
 
 log "5 restarting only entry mesh sing-box"
 set_probe primary exit-a 10 false
@@ -263,7 +264,7 @@ PID_LIVE_AFTER=$(docker exec "$ENTRY" ps -eo pid=,args= | awk '/sing-box run -c 
 log "6 entry sing-box proxy PID LIVE_BEFORE=$PID_LIVE_BEFORE LIVE_AFTER=$PID_LIVE_AFTER"
 
 PID_EXIT_BEFORE=$(docker exec "$ENTRY" ps -eo pid=,args= | awk '/sing-box run -c .*proxy\/config.json/ {print $1; exit}')
-LIVE_EXIT_TAG=router-exit-66666666666666666666666666666666
+LIVE_EXIT_TAG=router-exit-66666666666666666666666666666666-via-$(jq -r '.[] | select(.name == "exit-b") | .nodeId | gsub("-"; "")' "$WORK/nodes.json")
 runtime_outbounds() {
     docker cp "$ENTRY:/data/sing-box/proxy/config.json" "$WORK/entry-proxy-config.json" >/dev/null
     local controller secret

@@ -1,7 +1,0 @@
-.router-entity-table { width: 100%; margin-bottom: 1rem; }
-.router-entity-table .table { width: 100%; }
-.router-entity-table th, .router-entity-table td { padding: .85rem .75rem; }
-.router-group-errors { padding-inline-start: 1rem; font-size: .875rem; }
-.router-group-drawer__fields .col-md-4.field { display: grid; grid-template-rows: minmax(3.25rem, auto) auto; }
-.router-group-drawer__fields .form-label { margin-bottom: 0; }
-.router-group-drawer__fields .form-control { align-self: start; }

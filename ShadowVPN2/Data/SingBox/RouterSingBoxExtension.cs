@@ -58,7 +58,7 @@ public sealed class RouterSingBoxExtension(
         var warpAccounts = await warpAccountService.LoadAsync(warpAccountIds, cancellationToken);
         compilation = compiler.Compile(router, localNodeId, nodes, warpAccounts,
             localWarpState, global.RouterSecrets.RelayUsername, global.RouterSecrets.RelayPassword,
-            runtimeEndpoint.ProbePort, runtimeEndpoint.Secret, FindInterface, ruleSets, applicableRules);
+            FindInterface, ruleSets, applicableRules);
 
         pendingRouter = router.Enabled ? router : null;
         if (!router.Enabled) {
@@ -78,7 +78,7 @@ public sealed class RouterSingBoxExtension(
         context.Config.Route.Rules.Clear();
         context.Config.Route.Rules.Add(new SingBoxRouteRule {
             Inbound = [RouterRouteCompiler.RelayInboundTag], Action = "route",
-            Outbound = RouterRouteCompiler.LocalTag
+            Outbound = RouterRouteCompiler.BlockTag
         });
         context.Config.Route.RuleSet.Clear();
         context.Config.Route.Final = RouterRouteCompiler.BlockTag;
@@ -109,8 +109,7 @@ public sealed class RouterSingBoxExtension(
         var nextRuntimeOutbounds = compilation.Outbounds.Where(IsRuntimeExit).ToList();
         var appliedRuntimeEndpoints = appliedCompilation.Endpoints.Where(IsRuntimeExit).ToList();
         var nextRuntimeEndpoints = compilation.Endpoints.Where(IsRuntimeExit).ToList();
-        return !JsonEqual(appliedCompilation.Selectors, compilation.Selectors) ||
-               !JsonEqual(appliedCompilation.SelectorDefinitions, compilation.SelectorDefinitions) ||
+        return !JsonEqual(appliedCompilation.Failovers, compilation.Failovers) ||
                !JsonEqual(appliedCompilation.Rules, compilation.Rules) ||
                !RuntimeOutboundsEqual(appliedRuntimeOutbounds, nextRuntimeOutbounds) ||
                !JsonEqual(appliedRuntimeEndpoints, nextRuntimeEndpoints, SingBoxService.SerializerOptions) ||
@@ -140,10 +139,13 @@ public sealed class RouterSingBoxExtension(
         var payloads = await ReadRuleSetPayloadsAsync(compiled, ct);
         foreach (var ruleSet in compiled.RuleSets)
             await runtimeClient.PutRuleSetAsync(ruleSet.Tag, ruleSet.Format, payloads[ruleSet.Tag], ct);
-        if (compiled.Selectors.Count > 0)
-            await runtimeClient.PutSelectorsAsync(compiled.Selectors, ct);
+        var existingFailovers = await runtimeClient.GetFailoversAsync(ct);
+        if (compiled.Failovers.Count > 0) await runtimeClient.PutFailoversAsync(compiled.Failovers, ct);
         await runtimeClient.PutRouteAsync(compiled.Rules, compiled.Final ?? RouterRouteCompiler.BlockTag, ct);
-        await runtimeService.RestoreSelectionsAsync(compiled, router, topologyJson, ct);
+        var failoverTags = compiled.Failovers.Select(failover => failover.Tag).ToHashSet(StringComparer.Ordinal);
+        foreach (var failover in existingFailovers.Where(failover => !failoverTags.Contains(failover.Tag)))
+            await runtimeClient.DeleteFailoverAsync(failover.Tag, ct);
+        await runtimeService.SetConfigurationAsync(compiled, router, topologyJson, ct);
         appliedRuleSetPayloads = payloads;
         appliedRuleSetFormats = compiled.RuleSets.ToDictionary(set => set.Tag, set => set.Format);
         appliedCompilation = compiled;
@@ -158,9 +160,9 @@ public sealed class RouterSingBoxExtension(
         }
 
         var nextPayloads = await ReadRuleSetPayloadsAsync(compilation, ct);
-        var previousSelectors = appliedCompilation?.Selectors.ToDictionary(item => item.Tag) ??
-                                new Dictionary<string, SelectorOutboundConfig>();
-        var nextSelectors = compilation.Selectors.ToDictionary(item => item.Tag);
+        var previousFailovers = appliedCompilation?.Failovers.ToDictionary(item => item.Tag) ??
+                                new Dictionary<string, FailoverOutboundConfig>();
+        var nextFailovers = compilation.Failovers.ToDictionary(item => item.Tag);
         var previous = appliedCompilation;
         var previousEndpoints = previous?.Endpoints.ToDictionary(item => item.Tag) ?? [];
         var nextEndpoints = compilation.Endpoints.ToDictionary(item => item.Tag);
@@ -197,15 +199,18 @@ public sealed class RouterSingBoxExtension(
             !appliedRuleSetFormats.TryGetValue(set.Tag, out var format) || format != set.Format).ToList();
         foreach (var ruleSet in addedOrChangedRuleSets)
             await runtimeClient.PutRuleSetAsync(ruleSet.Tag, ruleSet.Format, nextPayloads[ruleSet.Tag], ct);
-        var changedSelectors = compilation.Selectors.Where(selector =>
-                !previousSelectors.TryGetValue(selector.Tag, out var oldSelector) ||
-                !JsonEqual(oldSelector, selector) ||
-                selector.Outbounds.Any(tag => changedOutboundTags.Contains(tag) || updatedEndpointTags.Contains(tag)))
+        var changedFailovers = compilation.Failovers.Where(failover =>
+                !previousFailovers.TryGetValue(failover.Tag, out var oldFailover) ||
+                !JsonEqual(oldFailover, failover) ||
+                RuntimeFailoverDependencies(failover).Any(tag => changedOutboundTags.Contains(tag) ||
+                                                                 updatedEndpointTags.Contains(tag)) ||
+                (failover.Tag.StartsWith(RouterRouteCompiler.RuntimeExitTagPrefix, StringComparison.Ordinal) &&
+                 !previousOutbounds.ContainsKey(failover.Tag)))
             .ToList();
-        if (changedSelectors.Count > 0) await runtimeClient.PutSelectorsAsync(changedSelectors, ct);
+        if (changedFailovers.Count > 0) await runtimeClient.PutFailoversAsync(changedFailovers, ct);
         await runtimeClient.PutRouteAsync(compilation.Rules, compilation.Final ?? RouterRouteCompiler.BlockTag, ct);
-        foreach (var selector in previousSelectors.Keys.Except(nextSelectors.Keys))
-            await runtimeClient.DeleteSelectorAsync(selector, ct);
+        foreach (var tag in previousFailovers.Keys.Except(nextFailovers.Keys))
+            await runtimeClient.DeleteFailoverAsync(tag, ct);
         var nextRuleSetTags = compilation.RuleSets.Select(set => set.Tag).ToHashSet();
         foreach (var tag in appliedRuleSetPayloads.Keys.Except(nextRuleSetTags))
             await runtimeClient.DeleteRuleSetAsync(tag, ct);
@@ -271,7 +276,11 @@ public sealed class RouterSingBoxExtension(
     }
 
     private static bool IsRuntimeExit(OutboundConfig outbound) {
-        return RouterRouteCompiler.IsRuntimeExitTag(outbound.Tag);
+        return RouterRouteCompiler.IsRuntimeExitTag(outbound.Tag) && outbound is not FailoverOutboundConfig;
+    }
+
+    private static IEnumerable<string> RuntimeFailoverDependencies(FailoverOutboundConfig failover) {
+        return failover.Tiers.SelectMany(tier => tier.Outbounds);
     }
 
     private static bool IsRuntimeExit(EndpointConfig endpoint) {

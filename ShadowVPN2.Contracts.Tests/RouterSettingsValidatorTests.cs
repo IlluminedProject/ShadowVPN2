@@ -143,6 +143,57 @@ public sealed class RouterSettingsValidatorTests {
         Assert.True(validator.Validate(request).IsValid);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rejects_cycles_in_include_and_exclude(bool selfReference) {
+        var first = new RouterPolicy { Name = "First", Tiers = [new RouterPolicyTier { Include = ["type:node"] }] };
+        var second = new RouterPolicy { Name = "Second", Tiers = [new RouterPolicyTier { Include = ["#eu"] }] };
+        first.Tiers[0].Include.Add($"type:node + @{(selfReference ? first.Id : second.Id):N}");
+        second.Tiers[0].Exclude.Add($"@{first.Id:D}");
+        var request = new RouterSettingsRequest { Router = new RouterSettingsDto { Policies = [first, second] } };
+        Assert.Contains(validator.Validate(request).Errors, error => error.ErrorMessage.Contains("cycles"));
+    }
+
+    [Fact]
+    public void Rejects_empty_tiers_bad_health_parameters_and_invalid_manual_tags() {
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                Policies = [
+                    new RouterPolicy {
+                        Name = " ", FailThreshold = 0, RecoverThreshold = 0,
+                        SwitchToleranceMs = -1, ProbeIntervalSeconds = 1, ProbeTimeoutMs = 1001
+                    }
+                ],
+                Exits = [new RouterExit { Tags = ["##invalid"] }],
+                NodeTags = [new RouterNodeTags { NodeId = Guid.NewGuid(), Tags = ["bad label"] }]
+            }
+        };
+        var errors = validator.Validate(request).Errors.Select(error => error.PropertyName).ToHashSet();
+        Assert.Subset(errors, new HashSet<string> {
+            "Router.Policies[0].Tiers", "Router.Policies[0].Name",
+            "Router.Policies[0].FailThreshold", "Router.Policies[0].RecoverThreshold",
+            "Router.Policies[0].SwitchToleranceMs", "Router.Policies[0].ProbeTimeoutMs",
+            "Router.Exits[0].Tags", "Router.NodeTags[0].Tags"
+        });
+    }
+
+    [Theory]
+    [InlineData("type:node +")]
+    [InlineData("node:not-a-guid")]
+    [InlineData("#eu || #ru")]
+    [InlineData("@NoGuid")]
+    public void Rejects_malformed_policy_expressions(string expression) {
+        var request = new RouterSettingsRequest {
+            Router = new RouterSettingsDto {
+                Policies = [
+                    new RouterPolicy { Name = "Policy", Tiers = [new RouterPolicyTier { Include = [expression] }] }
+                ]
+            }
+        };
+        Assert.Contains(validator.Validate(request).Errors, error => error.ErrorMessage.Contains("expressions"));
+    }
+
     private static RouterRuleSetSource MakeInlineSource() {
         return new RouterRuleSetSource {
             Name = "Video list", Kind = RouterRuleSetSourceKind.Inline, TagName = "geo:video",

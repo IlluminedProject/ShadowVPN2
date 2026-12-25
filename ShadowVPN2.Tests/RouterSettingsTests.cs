@@ -27,12 +27,11 @@ public sealed class RouterSettingsTests {
     }
 
     [Fact]
-    public void Exit_and_group_names_are_optional() {
+    public void Exit_name_is_optional() {
         var exit = new RouterExit { Target = new LocalDirectExitTarget() };
         var request = new RouterSettingsRequest {
             Router = new RouterSettingsDto {
-                Exits = [exit],
-                Groups = [new RouterGroup { ExitIds = [exit.Id] }]
+                Exits = [exit]
             }
         };
 
@@ -93,17 +92,17 @@ public sealed class RouterSettingsTests {
         };
         var router = new RouterConfiguration {
             Exits = [
-                new RouterExit { Name = "node", Target = new NodeExitTarget { NodeId = Guid.NewGuid() } },
+                new RouterExit { Name = "proxy", Target = new ExternalProxyExitTarget { Protocol = "trojan" } },
                 new RouterExit { Name = "direct", Target = new LocalDirectExitTarget { RoutingMark = 17 } },
                 new RouterExit { Name = "local-warp", Target = localWarp }
             ]
         };
         var json = JsonSerializer.Serialize(router);
         var loaded = JsonSerializer.Deserialize<RouterConfiguration>(json)!;
-        loaded.Exits[0].Target.Should().BeOfType<NodeExitTarget>();
+        loaded.Exits[0].Target.Should().BeOfType<ExternalProxyExitTarget>().Which.Protocol.Should().Be("trojan");
         loaded.Exits[1].Target.Should().BeOfType<LocalDirectExitTarget>();
         loaded.Exits[2].Target.Should().BeOfType<LocalWarpExitTarget>().Which.Should().BeEquivalentTo(localWarp);
-        json.Should().Contain("\"$type\":\"node\"").And.Contain("\"$type\":\"local-direct\"")
+        json.Should().Contain("\"$type\":\"external-proxy\"").And.Contain("\"$type\":\"local-direct\"")
             .And.Contain("\"$type\":\"local-warp\"");
     }
 
@@ -156,7 +155,7 @@ public sealed class RouterSettingsTests {
                         DestinationPorts = [new RouterDestinationPortRange { From = 500, To = 100 }]
                     }
                 ],
-                DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Exit, TargetId = Guid.NewGuid() }
+                DefaultRoute = new RouterRoute { Kind = RouterRouteKind.Policy, TargetId = Guid.NewGuid() }
             }
         };
         var validator = new RouterSettingsValidator();
@@ -237,7 +236,12 @@ public sealed class RouterSettingsTests {
             await session.StoreAsync(new EntityGlobalConfiguration {
                 Router = new RouterConfiguration {
                     Exits = [
-                        new RouterExit { Name = "node", Target = new NodeExitTarget { NodeId = expectedNodeId } },
+                        new RouterExit {
+                            Name = "proxy", Tags = ["eu"], AllowMeshFallback = false,
+                            Target = new ExternalProxyExitTarget {
+                                Protocol = "trojan", NodeScope = RouterRuleNodeScope.Include, NodeIds = [expectedNodeId]
+                            }
+                        },
                         new RouterExit {
                             Name = "direct",
                             Target = new LocalDirectExitTarget { Inet4BindAddress = "192.0.2.10", RoutingMark = 23 }
@@ -252,7 +256,10 @@ public sealed class RouterSettingsTests {
         using var readSession = store.OpenAsyncSession();
         var loaded =
             await readSession.LoadAsync<EntityGlobalConfiguration>(EntityGlobalConfiguration.ConfigurationDocumentId);
-        loaded!.Router.Exits[0].Target.Should().BeOfType<NodeExitTarget>().Which.NodeId.Should().Be(expectedNodeId);
+        var loadedProxy = loaded!.Router.Exits[0];
+        loadedProxy.Target.Should().BeOfType<ExternalProxyExitTarget>().Which.NodeIds.Should().Equal(expectedNodeId);
+        loadedProxy.Tags.Should().Equal("eu");
+        loadedProxy.AllowMeshFallback.Should().BeFalse();
         loaded.Router.Exits[1].Target.Should().BeOfType<LocalDirectExitTarget>().Which.RoutingMark.Should().Be(23);
         var loadedWarp = loaded.Router.Exits[2].Target.Should().BeOfType<LocalWarpExitTarget>().Which;
         loadedWarp.SelectionMode.Should().Be(localWarp.SelectionMode);

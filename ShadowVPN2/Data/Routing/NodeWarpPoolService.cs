@@ -67,8 +67,10 @@ public sealed class NodeWarpPoolService(
             var node = await session.Query<EntityClusterNode>().FirstOrDefaultAsync(item => item.NodeId == nodeId, ct)
                        ?? throw new AppException(StatusCodes.Status404NotFound, "The cluster node was not found.");
             var router = await globalConfiguration.GetAsync(ct).Then(configuration => configuration.Router);
-            var target = GetUsedTargets(router, nodeId).FirstOrDefault().Target ??
-                         router.Exits.Select(exit => exit.Target).OfType<LocalWarpExitTarget>().FirstOrDefault();
+            var nodes = await GetNodesAsync(ct);
+            var target = GetUsedTargets(router, nodeId, EligibleNodeIds(nodes)).FirstOrDefault().Target ??
+                         router.Exits.Where(exit => RouterPolicyResolver.IsHostedOn(exit, nodeId))
+                             .Select(exit => exit.Target).OfType<LocalWarpExitTarget>().FirstOrDefault();
             var poolSize = settings.PoolSize ?? target?.PoolSize ?? 3;
             var reserveSize = settings.ReserveSize ?? target?.ReserveSize ?? 2;
             if (!IsEffectivePoolSizeValid(poolSize, reserveSize)) {
@@ -191,11 +193,13 @@ public sealed class NodeWarpPoolService(
     private async Task RefreshInputsAsync(CancellationToken ct, bool forceScan = false) {
         var router = await globalConfiguration.GetAsync(ct).Then(configuration => configuration.Router);
         var nodeId = localConfiguration.Value.NodeId;
-        var node = await GetNodesAsync(ct).Then(nodes => nodes.FirstOrDefault(item => item.NodeId == nodeId));
+        var nodes = await GetNodesAsync(ct);
+        var node = nodes.FirstOrDefault(item => item.NodeId == nodeId);
         _nodeSettings = node?.Warp;
-        var targetAndIds = GetUsedTargets(router, nodeId).FirstOrDefault();
+        var targetAndIds = GetUsedTargets(router, nodeId, EligibleNodeIds(nodes)).FirstOrDefault();
         _target = targetAndIds.Target ??
-                  router.Exits.Select(exit => exit.Target).OfType<LocalWarpExitTarget>().FirstOrDefault();
+                  router.Exits.Where(exit => RouterPolicyResolver.IsHostedOn(exit, nodeId))
+                      .Select(exit => exit.Target).OfType<LocalWarpExitTarget>().FirstOrDefault();
         _exitIds = targetAndIds.ExitIds ?? [];
         _registrationNodeId = _target?.RegistrationNodeId;
         var signature = JsonSerializer.Serialize(new { Target = _target, Settings = _nodeSettings });
@@ -509,37 +513,46 @@ public sealed class NodeWarpPoolService(
             pageSize: int.MaxValue, token: ct).Then(entities => entities.ToList());
     }
 
+    private static IEnumerable<Guid> EligibleNodeIds(IEnumerable<EntityClusterNode> nodes) {
+        return nodes.Where(node => !node.SiteOnly && (node.JoinSecret is null || node.JoinMembershipCommitted))
+            .Select(node => node.NodeId);
+    }
+
     private static List<(LocalWarpExitTarget Target, HashSet<Guid> ExitIds)> GetUsedTargets(
-        RouterConfiguration router, Guid localNodeId) {
-        var exits = router.Exits.ToDictionary(exit => exit.Id);
-        var groups = router.Groups.ToDictionary(group => group.Id);
-        var used = new HashSet<Guid>();
-
-        void AddRoute(RouterRoute route) {
-            if (route.Kind == RouterRouteKind.Exit && route.TargetId is { } exitId) used.Add(exitId);
-            else if (route.Kind == RouterRouteKind.Group && route.TargetId is { } groupId &&
-                     groups.TryGetValue(groupId, out var group)) {
-                foreach (var id in group.ExitIds)
-                    used.Add(id);
-            }
-
-            if (route.FailureAction == RouterFailureAction.BackupGroup && route.BackupGroupId is { } backupId &&
-                groups.TryGetValue(backupId, out var backup)) {
-                foreach (var id in backup.ExitIds)
-                    used.Add(id);
+        RouterConfiguration router, Guid localNodeId, IEnumerable<Guid> nodeIds) {
+        if (!router.Enabled) return [];
+        var nodes = nodeIds.ToArray();
+        var resolver = new RouterPolicyResolver(new RouterSettingsDto {
+            Exits = router.Exits, Policies = router.Policies, NodeTags = router.NodeTags
+        }, nodes);
+        var used = new HashSet<RouterExit>();
+        foreach (var rule in router.Rules.Where(rule => rule.Enabled)) {
+            var policy = resolver.ResolveRoute(rule.Route);
+            if (policy is not null) {
+                AddPolicy(policy, RouterRouteCompiler.IsRuleApplicable(rule, localNodeId),
+                    nodes.Any(id => id != localNodeId && RouterRouteCompiler.IsRuleApplicable(rule, id)));
             }
         }
 
-        foreach (var rule in router.Rules.Where(rule => rule.Enabled &&
-                                                        RouterRouteCompiler.IsRuleApplicable(rule, localNodeId)))
-            AddRoute(rule.Route);
-        var defaultRoute = router.NodeDefaultRoutes.FirstOrDefault(item => item.NodeId == localNodeId)?.Route ??
-                           router.DefaultRoute;
-        AddRoute(defaultRoute);
-        return used.Where(exits.ContainsKey).Select(id => (id, exits[id].Target))
-            .Where(item => item.Target is LocalWarpExitTarget)
-            .GroupBy(item => (LocalWarpExitTarget)item.Target)
-            .Select(group => (group.Key, group.Select(item => item.id).ToHashSet())).ToList();
+        foreach (var id in nodes.Append(localNodeId).Distinct()) {
+            var route = router.NodeDefaultRoutes.FirstOrDefault(item => item.NodeId == id)?.Route ??
+                        router.DefaultRoute;
+            if (resolver.ResolveRoute(route) is { } policy) AddPolicy(policy, id == localNodeId, id != localNodeId);
+        }
+
+        return used.GroupBy(exit => (LocalWarpExitTarget)exit.Target)
+            .Select(group => (group.Key, group.Select(exit => exit.Id).ToHashSet())).ToList();
+
+        void AddPolicy(RouterPolicy policy, bool usedLocally, bool usedRemotely) {
+            if (!usedLocally && !usedRemotely) return;
+            foreach (var tier in policy.Tiers)
+            foreach (var atomic in resolver.ResolveTier(tier).Included) {
+                if (atomic.Exit is { Target: LocalWarpExitTarget } exit &&
+                    RouterPolicyResolver.IsHostedOn(exit, localNodeId) &&
+                    (usedLocally || exit.AllowMeshFallback))
+                    used.Add(exit);
+            }
+        }
     }
 
     private static bool Supports(EntityWarpAccount account, WarpScanProtocol protocol) {
@@ -574,8 +587,9 @@ public sealed class NodeWarpPoolService(
         return routerEnabled && target is not null && !disabled && (forceScan || targetIsRouted);
     }
 
-    internal static IReadOnlySet<Guid> GetUsedLocalWarpExitIds(RouterConfiguration router, Guid localNodeId) {
-        return GetUsedTargets(router, localNodeId).SelectMany(item => item.ExitIds).ToHashSet();
+    internal static IReadOnlySet<Guid> GetUsedLocalWarpExitIds(RouterConfiguration router, Guid localNodeId,
+        IEnumerable<Guid> nodes) {
+        return GetUsedTargets(router, localNodeId, nodes).SelectMany(item => item.ExitIds).ToHashSet();
     }
 
     internal static List<NodeWarpPoolSlot> SelectPool(List<(Guid AccountId, WarpScanProtocol Protocol,

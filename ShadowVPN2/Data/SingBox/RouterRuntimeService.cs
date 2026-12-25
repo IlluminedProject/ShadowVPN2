@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
@@ -13,14 +12,11 @@ public sealed class RouterRuntimeService(
     RouterRuntimeClient client,
     IDocumentStore documentStore,
     ILogger<RouterRuntimeService> logger) : BackgroundService {
-    private readonly ConcurrentDictionary<string, RouterSelector> health = new();
-    private readonly ConcurrentDictionary<string, string> selected = new();
-    private readonly SemaphoreSlim selectorGate = new(1, 1);
     private readonly object stateLock = new();
     private RouterCompilation? compilation;
-    private RouterConfiguration? configuration;
     private string? configurationSnapshot;
     private long generation;
+    private bool publishClearedState;
     private RouterRuntimeState state = new() { NodeId = localConfiguration.Value.NodeId };
     private DateTimeOffset? updatedAt;
 
@@ -58,189 +54,157 @@ public sealed class RouterRuntimeService(
         lock (stateLock) {
             generation++;
             compilation = null;
-            configuration = null;
             configurationSnapshot = null;
             updatedAt = null;
-            health.Clear();
-            selected.Clear();
             state = new RouterRuntimeState { NodeId = localConfiguration.Value.NodeId };
+            publishClearedState = true;
         }
     }
 
     public void SetConfiguration(RouterCompilation nextCompilation, RouterConfiguration nextConfiguration,
         string topologyJson) {
         lock (stateLock) {
-            var snapshot = JsonSerializer.Serialize(nextConfiguration) + topologyJson;
+            var snapshot = JsonSerializer.Serialize(nextConfiguration) + JsonSerializer.Serialize(nextCompilation) +
+                           topologyJson;
             if (configurationSnapshot == snapshot) return;
             compilation = nextCompilation;
-            configuration = nextConfiguration;
             configurationSnapshot = snapshot;
             generation++;
-            health.Clear();
-            selected.Clear();
+            updatedAt = null;
             state = new RouterRuntimeState { NodeId = localConfiguration.Value.NodeId };
         }
     }
 
-    internal async Task RestoreSelectionsAsync(RouterCompilation nextCompilation, RouterConfiguration nextConfiguration,
+    public Task SetConfigurationAsync(RouterCompilation nextCompilation, RouterConfiguration nextConfiguration,
         string topologyJson, CancellationToken ct) {
-        await selectorGate.WaitAsync(ct);
-        try {
-            SetConfiguration(nextCompilation, nextConfiguration, topologyJson);
-            foreach (var selector in nextCompilation.Selectors) {
-                var outbound = selected.GetValueOrDefault(selector.Tag) ??
-                               selector.Default ?? RouterRouteCompiler.BlockTag;
-                await client.SelectAsync(selector.Tag, outbound, ct);
-            }
-        }
-        finally { selectorGate.Release(); }
+        SetConfiguration(nextCompilation, nextConfiguration, topologyJson);
+        return RefreshStateAsync(ct);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken) {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         while (!stoppingToken.IsCancellationRequested) {
             try {
-                var interval = await ProbeGenerationAsync(client.ProbeAsync, stoppingToken);
-                await PublishStateAsync(stoppingToken);
-                await Task.Delay(TimeSpan.FromSeconds(interval), stoppingToken);
+                await RefreshStateAsync(stoppingToken);
+                if (ShouldPublishState()) {
+                    await PublishStateAsync(stoppingToken);
+                    MarkClearedStatePublished();
+                }
+
+                await timer.WaitForNextTickAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             catch (Exception exception) {
-                logger.LogError(exception, "Router runtime probe cycle failed");
-                await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
+                logger.LogError(exception, "Router runtime snapshot cycle failed");
+                lock (stateLock) updatedAt = null;
+                try {
+                    await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
             }
         }
     }
 
-    internal async Task<int> ProbeGenerationAsync(Func<string, string, int, CancellationToken, Task<int>> probeAsync,
-        CancellationToken ct) {
+    private bool ShouldPublishState() {
+        lock (stateLock) return compilation != null || publishClearedState;
+    }
+
+    private void MarkClearedStatePublished() {
+        lock (stateLock) {
+            if (compilation is null) publishClearedState = false;
+        }
+    }
+
+    private async Task RefreshStateAsync(CancellationToken ct) {
         RouterCompilation? compiled;
-        RouterConfiguration? config;
         long snapshot;
         lock (stateLock) {
             compiled = compilation;
-            config = configuration;
             snapshot = generation;
         }
 
-        if (compiled == null || config == null) {
-            lock (stateLock) updatedAt = DateTimeOffset.UtcNow;
-            return 5;
+        if (compiled == null) {
+            lock (stateLock) updatedAt = null;
+            return;
         }
 
-        var probes = BuildProbePlan(compiled, config, health);
-        foreach (var (key, monitor) in probes) {
-            ct.ThrowIfCancellationRequested();
-            await ProbeAsync(() => probeAsync(key.Tag, key.Url, key.Timeout, ct), monitor, ct);
-            lock (stateLock) {
-                if (snapshot != generation)
-                    return 1;
-            }
-        }
-
+        var failovers = await client.GetFailoversAsync(ct);
         var exitStatus = new Dictionary<Guid, RouterExitStatus>();
-        foreach (var selector in compiled.SelectorDefinitions.Values) {
-            foreach (var exitId in selector.CandidateExitIds) {
-                var tag = compiled.ExitOutboundTags[exitId];
-                if (tag == RouterRouteCompiler.LocalTag || exitStatus.ContainsKey(exitId)) continue;
-                var relevantProbes = probes.Where(probe => probe.Key.Tag == tag).ToArray();
-                if (relevantProbes.Length == 0) {
+        var targetsByTag = compiled.Targets.GroupBy(target => target.OutboundTag, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
+        var routeStatus = new List<RouterRouteStatus>(compiled.Targets.Count);
+        var routeKeys = new HashSet<(Guid? RuleId, Guid? PolicyId, string OutboundTag)>();
+        foreach (var failover in failovers) {
+            if (targetsByTag.TryGetValue(failover.Tag, out var targets)) {
+                foreach (var target in targets) {
+                    if (!routeKeys.Add((target.RuleId, target.PolicyId, target.OutboundTag))) continue;
+                    routeStatus.Add(new RouterRouteStatus {
+                        RuleId = target.RuleId, PolicyId = target.PolicyId,
+                        SelectedOutbound = failover.Selected ?? string.Empty,
+                        SelectedOutboundName = compiled.OutboundDisplays.TryGetValue(failover.Selected ?? string.Empty,
+                            out var display)
+                            ? display.Name
+                            : null,
+                        ViaNodeName = compiled.OutboundDisplays.TryGetValue(failover.Selected ?? string.Empty,
+                            out display)
+                            ? display.ViaNodeName
+                            : null,
+                        FallbackActive = target.FallbackActive || failover.FallbackActive,
+                        ActiveTier = failover.ActiveTier,
+                        LastSwitchAt = failover.LastSwitchAt,
+                        Tiers = failover.Tiers.Select(tier => new RouterFailoverTierStatus {
+                            Index = tier.Index,
+                            Mode = tier.Mode,
+                            Candidates = (tier.Candidates.Count > 0 ? tier.Candidates : tier.Outbounds)
+                                .Select(candidate => new RouterFailoverCandidateStatus {
+                                    Tag = candidate.Tag,
+                                    Name = compiled.OutboundDisplays.TryGetValue(candidate.Tag,
+                                        out var candidateDisplay)
+                                        ? candidateDisplay.Name
+                                        : candidate.Tag,
+                                    ViaNodeName =
+                                        compiled.OutboundDisplays.TryGetValue(candidate.Tag, out candidateDisplay)
+                                            ? candidateDisplay.ViaNodeName
+                                            : null,
+                                    Status = candidate.Status,
+                                    DelayMilliseconds = candidate.DelayMilliseconds,
+                                    ConsecutiveFails = candidate.ConsecutiveFails,
+                                    ConsecutiveSuccesses = candidate.ConsecutiveSuccesses,
+                                    LastCheckAt = candidate.LastCheckAt,
+                                    LastError = candidate.LastError
+                                }).ToList()
+                        }).ToList()
+                    });
+                }
+            }
+
+            foreach (var candidate in failover.Tiers.SelectMany(tier => tier.Candidates.Count > 0
+                         ? tier.Candidates
+                         : tier.Outbounds)) {
+                const string exitPrefix = "router-exit-";
+                if (!candidate.Tag.StartsWith(exitPrefix, StringComparison.Ordinal) ||
+                    candidate.Tag.Length < exitPrefix.Length + 32 ||
+                    !Guid.TryParseExact(candidate.Tag.AsSpan(exitPrefix.Length, 32), "N", out var exitId)) continue;
+                var available = candidate.Status.Equals("available", StringComparison.OrdinalIgnoreCase) ||
+                                candidate.Status.Equals("healthy", StringComparison.OrdinalIgnoreCase) ||
+                                candidate.Status.Equals("up", StringComparison.OrdinalIgnoreCase) ||
+                                candidate.Status.Equals("ok", StringComparison.OrdinalIgnoreCase);
+                if (!exitStatus.TryGetValue(exitId, out var current) || available ||
+                    (candidate.DelayMilliseconds is { } delay &&
+                     (current.DelayMilliseconds is null || delay < current.DelayMilliseconds)))
                     exitStatus[exitId] = new RouterExitStatus {
-                        ExitId = exitId, Available = false, DelayMilliseconds = null
+                        ExitId = exitId, Available = available, DelayMilliseconds = candidate.DelayMilliseconds
                     };
-                    continue;
-                }
-
-                var availableMonitor = relevantProbes.Select(probe => probe.Value)
-                    .FirstOrDefault(monitor => monitor.IsHealthy);
-                var monitor = availableMonitor ?? relevantProbes.Select(probe => probe.Value).First();
-                exitStatus[exitId] = new RouterExitStatus {
-                    ExitId = exitId, Available = monitor.IsHealthy, DelayMilliseconds = monitor.DelayMilliseconds
-                };
             }
-        }
-
-        var routeStatus = new List<RouterRouteStatus>();
-
-        foreach (var selector in compiled.SelectorDefinitions.Values) {
-            var candidates = new List<(string Tag, int Delay)>();
-            foreach (var tag in selector.CandidateTags.Distinct()) {
-                if (tag == RouterRouteCompiler.LocalTag) {
-                    candidates.Add((tag, 0));
-                    continue;
-                }
-
-                var group = selector.Group;
-                var probe = (Url: group?.ProbeUrl ?? config.DefaultProbeUrl,
-                    Timeout: group?.ProbeTimeoutMilliseconds ?? 5000, Tag: tag);
-                if (probes.TryGetValue(probe, out var monitor) && monitor.IsHealthy &&
-                    monitor.DelayMilliseconds is { } delay)
-                    candidates.Add((tag, delay));
-            }
-
-            selected.TryGetValue(selector.Tag, out var active);
-            var tolerance = selector.Group?.SwitchToleranceMilliseconds ?? 50;
-            var next = RouterSelector.Choose(candidates, active, tolerance);
-            var fallback = false;
-            if (next == null) {
-                if (selector.FailureAction == RouterFailureAction.Local) next = RouterRouteCompiler.LocalTag;
-                else {
-                    var fallbackCandidates = new List<(string Tag, int Delay)>();
-                    foreach (var tag in selector.FallbackTags.Distinct()) {
-                        if (tag == RouterRouteCompiler.LocalTag) {
-                            fallbackCandidates.Add((tag, 0));
-                            continue;
-                        }
-
-                        var group = selector.FallbackGroup;
-                        var probeKey = (Url: group?.ProbeUrl ?? config.DefaultProbeUrl,
-                            Timeout: group?.ProbeTimeoutMilliseconds ?? 5000, Tag: tag);
-                        if (probes.TryGetValue(probeKey, out var monitor) && monitor.IsHealthy &&
-                            monitor.DelayMilliseconds is { } delay)
-                            fallbackCandidates.Add((tag, delay));
-                    }
-
-                    next = RouterSelector.Choose(fallbackCandidates, active,
-                        selector.FallbackGroup?.SwitchToleranceMilliseconds ?? 50);
-                }
-
-                fallback = next != null;
-            }
-
-            if (next == null) {
-                next = RouterRouteCompiler.BlockTag;
-                fallback = true;
-            }
-
-            await selectorGate.WaitAsync(ct);
-            try {
-                lock (stateLock) {
-                    if (snapshot != generation)
-                        return 1;
-                }
-
-                await client.SelectAsync(selector.Tag, next, ct);
-                lock (stateLock) {
-                    if (snapshot != generation)
-                        return 1;
-                    selected[selector.Tag] = next;
-                }
-            }
-            finally { selectorGate.Release(); }
-
-            routeStatus.Add(new RouterRouteStatus {
-                RuleId = selector.RuleId, SelectedOutbound = next, FallbackActive = fallback
-            });
         }
 
         lock (stateLock) {
-            if (snapshot != generation) return 1;
+            if (snapshot != generation) return;
             state = new RouterRuntimeState {
                 NodeId = localConfiguration.Value.NodeId, Exits = exitStatus.Values.ToList(), Routes = routeStatus
             };
             updatedAt = DateTimeOffset.UtcNow;
         }
-
-        return config.Groups.Select(group => group.ProbeIntervalSeconds).DefaultIfEmpty(30).Min();
     }
 
     private async Task PublishStateAsync(CancellationToken cancellationToken) {
@@ -259,43 +223,5 @@ public sealed class RouterRuntimeService(
         };
         await session.StoreAsync(entity, entity.Id, cancellationToken);
         await session.SaveChangesAsync(cancellationToken);
-    }
-
-    internal static async Task<int?> ProbeAsync(Func<Task<int>> probe, RouterSelector monitor,
-        CancellationToken cancellationToken) {
-        try {
-            var delay = await probe();
-            monitor.ReportSuccess(delay);
-            return delay;
-        }
-        catch (HttpRequestException) { monitor.ReportFailure(); }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested) { monitor.ReportFailure(); }
-        catch (JsonException) { monitor.ReportFailure(); }
-
-        return null;
-    }
-
-    internal static Dictionary<(string Url, int Timeout, string Tag), RouterSelector> BuildProbePlan(
-        RouterCompilation compilation, RouterConfiguration configuration,
-        ConcurrentDictionary<string, RouterSelector> health) {
-        var probes = new Dictionary<(string Url, int Timeout, string Tag), RouterSelector>();
-        foreach (var selector in compilation.SelectorDefinitions.Values) {
-            Add(selector.CandidateTags, selector.Group);
-            Add(selector.FallbackTags, selector.FallbackGroup);
-
-            void Add(IEnumerable<string> tags, RouterGroup? group) {
-                foreach (var tag in tags.Distinct()) {
-                    if (tag == RouterRouteCompiler.LocalTag || tag == RouterRouteCompiler.BlockTag) continue;
-                    var url = group?.ProbeUrl ?? configuration.DefaultProbeUrl;
-                    var timeout = group?.ProbeTimeoutMilliseconds ?? 5000;
-                    var key = (url, timeout, tag);
-                    var healthKey = $"{url}:{timeout}:{tag}";
-                    probes.TryAdd(key, health.GetOrAdd(healthKey,
-                        _ => new RouterSelector(group?.SwitchToleranceMilliseconds ?? 50)));
-                }
-            }
-        }
-
-        return probes;
     }
 }

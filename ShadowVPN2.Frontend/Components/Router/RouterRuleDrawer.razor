@@ -125,7 +125,7 @@
         </details>
         <section class="router-rule-drawer__section" aria-labelledby="@($"rule-{Rule.Id}-route-title")">
             <h3 class="h6" id="@($"rule-{Rule.Id}-route-title")">Route</h3>
-            <RouterRouteEditor Route="Rule.Route" Exits="Exits" Groups="Groups" Changed="Changed" Label="Rule route"/>
+            <RouterRouteEditor Route="Rule.Route" Policies="Policies" Changed="Changed" Label="Rule route"/>
         </section>
         <p class="small mb-2">@Formula(targets)</p>
         <details>
@@ -155,7 +155,7 @@
     }
 
     [Parameter, EditorRequired] public IReadOnlyList<RouterExit> Exits { get; set; } = [];
-    [Parameter, EditorRequired] public IReadOnlyList<RouterGroup> Groups { get; set; } = [];
+    [Parameter][EditorRequired] public IReadOnlyList<RouterPolicy> Policies { get; set; } = [];
     [Parameter] public EventCallback Changed { get; set; }
     [Parameter] public EventCallback DeleteRequested { get; set; }
     [Parameter] public EventCallback Closed { get; set; }
@@ -280,7 +280,7 @@
 
     private string RouteLabel()
     {
-        return Names.Route(Rule.Route, Exits, Groups);
+        return Names.Route(Rule.Route, Policies);
     }
 
     private string CompiledJson(RouterRuleTargetParseResult targets)

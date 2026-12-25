@@ -1,10 +1,9 @@
-using ShadowVPN2.Contracts.Nodes;
 using ShadowVPN2.Contracts.Routing;
 
 namespace ShadowVPN2.Frontend.Components.Router;
 
-internal sealed class RouterDisplayNames(IReadOnlyList<NodeResponse> nodes) {
-    public static RouterDisplayNames Empty { get; } = new([]);
+internal sealed class RouterDisplayNames {
+    public static RouterDisplayNames Empty { get; } = new();
 
     public string Exit(RouterExit exit) {
         return !string.IsNullOrWhiteSpace(exit.Name)
@@ -15,24 +14,16 @@ internal sealed class RouterDisplayNames(IReadOnlyList<NodeResponse> nodes) {
                 ExternalProxyExitTarget target => string.IsNullOrWhiteSpace(target.Endpoint)
                     ? "External proxy"
                     : $"{target.Endpoint} ({target.Protocol})",
-                NodeExitTarget target => nodes.FirstOrDefault(node => node.NodeId == target.NodeId)?.Name ??
-                                         "No node selected",
                 _ => "Exit"
             };
     }
 
-    public string Group(RouterGroup group, IReadOnlyList<RouterExit> exits) {
-        if (!string.IsNullOrWhiteSpace(group.Name)) return group.Name;
-        var members = string.Join(", ", group.ExitIds
-            .Select(id => exits.FirstOrDefault(exit => exit.Id == id)).OfType<RouterExit>().Select(Exit));
-        return members.Length == 0 ? "Group" : $"Group ({members})";
-    }
-
-    public string Route(RouterRoute route, IReadOnlyList<RouterExit> exits, IReadOnlyList<RouterGroup> groups) {
+    public string Route(RouterRoute route, IReadOnlyList<RouterPolicy> policies) {
         return route.Kind switch {
-            RouterRouteKind.Exit when exits.FirstOrDefault(exit => exit.Id == route.TargetId) is { } exit => Exit(exit),
-            RouterRouteKind.Group when groups.FirstOrDefault(group => group.Id == route.TargetId) is { } group => Group(
-                group, exits),
+            RouterRouteKind.Policy when policies.FirstOrDefault(policy => policy.Id == route.TargetId) is { } policy =>
+                string.IsNullOrWhiteSpace(policy.Name) ? "Unnamed policy" : policy.Name,
+            RouterRouteKind.Selector when !string.IsNullOrWhiteSpace(route.TargetSelector) =>
+                $"Selector: {route.TargetSelector}",
             _ => route.Kind.ToString()
         };
     }

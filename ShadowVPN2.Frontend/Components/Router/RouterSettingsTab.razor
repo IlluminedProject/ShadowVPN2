@@ -10,7 +10,8 @@
         <div class="col-md-8 field">
             <label class="form-label" for="router-default-probe">Default probe URL</label>
             <InputText id="router-default-probe" class="form-control" aria-describedby="router-probe-hint" @bind-Value="Model.DefaultProbeUrl"/>
-            <div id="router-probe-hint" class="form-text">Health-check URL for groups without a probe URL override.</div>
+            <div id="router-probe-hint" class="form-text">Health-check URL for policies without a probe URL override.
+            </div>
             <ValidationMessage For="() => Model.DefaultProbeUrl"/>
         </div>
     </div>

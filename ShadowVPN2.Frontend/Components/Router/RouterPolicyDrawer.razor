@@ -1,0 +1,435 @@
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+<RouterDrawer Title="@PolicyTitle" DeleteText="Delete policy" OnClose="Closed" OnDelete="DeleteRequested">
+    <div class="router-policy-drawer">
+        <div class="row g-3">
+            <div class="col-8 field">
+                <label class="form-label" for="@Id("name")">Name</label>
+                <InputText id="@Id("name")" class="form-control" @bind-Value="Policy.Name"
+                           @bind-Value:after="NotifyChanged"/>
+            </div>
+            <div class="col-4 field">
+                <label class="form-label" for="@Id("fallback")">Fallback</label>
+                <InputSelect id="@Id("fallback")" class="form-select" @bind-Value="Policy.Fallback"
+                             @bind-Value:after="NotifyChanged">
+                    <option value="@RouterPolicyFallback.Block">Block</option>
+                    <option value="@RouterPolicyFallback.Local">Local</option>
+                </InputSelect>
+            </div>
+        </div>
+
+        <section class="router-policy-drawer__section mt-4" aria-labelledby="@Id("tiers-title")">
+            <div class="d-flex justify-content-between align-items-center gap-2">
+                <h3 class="h6 mb-0" id="@Id("tiers-title")">Tiers</h3>
+                <button type="button" class="btn btn-sm btn-outline-primary" @onclick="AddTier">Add tier</button>
+            </div>
+            <p class="form-text">Tiers are tried from top to bottom. Pick exits, nodes, #tags, or policies; combine
+                conditions with +.</p>
+            @if (Policy.Tiers.Count == 0)
+            {
+                <p class="text-body-secondary">No tiers configured; the policy uses its fallback.</p>
+            }
+            <div class="router-policy-tiers" @ref="_tierList">
+                @for (var index = 0; index < Policy.Tiers.Count; index++)
+                {
+                    var tier = Policy.Tiers[index];
+                    <fieldset class="router-policy-tier border rounded p-3" data-reorder-id="@TierId(tier)" @key="tier">
+                        <legend class="visually-hidden">Tier @(index + 1)</legend>
+                        <div class="router-policy-tier__header">
+                            <div class="d-flex align-items-center gap-2">
+                                <button type="button" class="router-policy-tier__handle" data-reorder-handle
+                                        aria-label="Reorder tier @(index + 1)" title="Drag to reorder tiers"><span
+                                        aria-hidden="true">⠿</span></button>
+                                <strong>Tier @(index + 1)</strong>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-outline-danger router-policy-tier__remove"
+                                    aria-label="Remove tier @(index + 1)" disabled="@(Policy.Tiers.Count == 1)"
+                                    @onclick="() => RemoveTier(tier)">×
+                            </button>
+                        </div>
+                        <div class="field">
+                            <label class="form-label" for="@Id($"tier-{TierId(tier):N}-include")">Include</label>
+                            <div class="router-policy-chips" aria-label="Included expressions">
+                                @foreach (var expression in tier.Include)
+                                {
+                                    <span class="badge bg-secondary-subtle text-body border router-policy-chip"
+                                          title="@DisplayExpression(expression)"><span
+                                            class="text-truncate">@DisplayExpression(expression)</span><button
+                                            type="button" aria-label="Remove include @DisplayExpression(expression)"
+                                            @onclick="() => RemoveExpressionAsync(tier, true, expression)">×</button></span>
+                                }
+                            </div>
+                            <div class="router-policy-autocomplete">
+                                <input id="@Id($"tier-{TierId(tier):N}-include")" class="form-control"
+                                       value="@GetDraft(tier, true)" autocomplete="off" role="combobox"
+                                       aria-autocomplete="list" aria-expanded="@(_openList == (TierId(tier), true))"
+                                       aria-controls="@Id($"tier-{TierId(tier):N}-include-options")"
+                                       @onfocus="() => OpenSuggestions(tier, true)" @onblur="CloseSuggestions"
+                                       @oninput="e => SetDraft(tier, true, e.Value?.ToString())"
+                                       @onkeydown="e => HandleInputKey(e, tier, true)"
+                                       placeholder="Add exit, node, #tag or @@policy…"/>
+                                @if (_openList == (TierId(tier), true))
+                                {
+                                    var options = VisibleSuggestions(tier, true).ToArray();
+                                    var input = GetDraft(tier, true);
+                                    var prefix = input.Contains('+') ? input[..(input.LastIndexOf('+') + 1)] + " " : string.Empty;
+                                    <div id="@Id($"tier-{TierId(tier):N}-include-options")"
+                                         class="router-policy-suggestions" role="listbox" @onmousedown:preventDefault>
+                                        @{ var optionIndex = 0; }
+                                        @foreach (var group in options.GroupBy(option => option.Group))
+                                        {
+                                            <div class="router-policy-suggestions__group">@group.Key</div>
+                                            @foreach (var option in group)
+                                            {
+                                                var selected = optionIndex++ == _highlightedSuggestion;
+                                                var value = prefix + option.Value;
+                                                <button type="button" role="option" aria-selected="@selected"
+                                                        @onclick="() => AddExpressionAsync(tier, true, value)">
+                                                    <span>@option.Label</span><small>@option.Hint</small>
+                                                </button>
+                                            }
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                        @if (tier.Exclude.Count > 0 || _expandedExclude.Contains(TierId(tier)))
+                        {
+                            <div class="field">
+                                <label class="form-label" for="@Id($"tier-{TierId(tier):N}-exclude")">Exclude</label>
+                                <div class="router-policy-chips" aria-label="Excluded expressions">
+                                    @foreach (var expression in tier.Exclude)
+                                    {
+                                        <span
+                                            class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle router-policy-chip"
+                                            title="@DisplayExpression(expression)"><span
+                                                class="text-truncate">@DisplayExpression(expression)</span><button
+                                                type="button" aria-label="Remove exclude @DisplayExpression(expression)"
+                                                @onclick="() => RemoveExpressionAsync(tier, false, expression)">×</button></span>
+                                    }
+                                </div>
+                                <div class="router-policy-autocomplete">
+                                    <input id="@Id($"tier-{TierId(tier):N}-exclude")" class="form-control"
+                                           value="@GetDraft(tier, false)" autocomplete="off" role="combobox"
+                                           aria-autocomplete="list"
+                                           aria-expanded="@(_openList == (TierId(tier), false))"
+                                           aria-controls="@Id($"tier-{TierId(tier):N}-exclude-options")"
+                                           @onfocus="() => OpenSuggestions(tier, false)" @onblur="CloseSuggestions"
+                                           @oninput="e => SetDraft(tier, false, e.Value?.ToString())"
+                                           @onkeydown="e => HandleInputKey(e, tier, false)"
+                                           placeholder="Add exit, node, #tag or @@policy…"/>
+                                    @if (_openList == (TierId(tier), false))
+                                    {
+                                        var options = VisibleSuggestions(tier, false).ToArray();
+                                        var input = GetDraft(tier, false);
+                                        var prefix = input.Contains('+') ? input[..(input.LastIndexOf('+') + 1)] + " " : string.Empty;
+                                        <div id="@Id($"tier-{TierId(tier):N}-exclude-options")"
+                                             class="router-policy-suggestions" role="listbox"
+                                             @onmousedown:preventDefault>
+                                            @{ var optionIndex = 0; }
+                                            @foreach (var group in options.GroupBy(option => option.Group))
+                                            {
+                                                <div class="router-policy-suggestions__group">@group.Key</div>
+                                                @foreach (var option in group)
+                                                {
+                                                    var selected = optionIndex++ == _highlightedSuggestion;
+                                                    var value = prefix + option.Value;
+                                                    <button type="button" role="option" aria-selected="@selected"
+                                                            @onclick="() => AddExpressionAsync(tier, false, value)">
+                                                        <span>@option.Label</span><small>@option.Hint</small>
+                                                    </button>
+                                                }
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none align-self-start"
+                                    @onclick="() => ExpandExclude(tier)">+ Add exclusion
+                            </button>
+                        }
+                    </fieldset>
+                }
+            </div>
+        </section>
+
+        <details class="router-policy-health">
+            <summary>Health &amp; failover
+                · @(string.IsNullOrWhiteSpace(Policy.ProbeUrlOverride) ? "default URL" : "custom URL") · @(Policy.ProbeIntervalSeconds)s
+                · @(Policy.SwitchToleranceMs)ms · @(Policy.ReactiveFailover ? "Reactive" : "Passive")</summary>
+            <div class="row g-3 align-items-end p-3">
+                <div class="col-12 field"><label class="form-label" for="@Id("probe-url")">Probe URL override</label>
+                    <InputText id="@Id("probe-url")" class="form-control" @bind-Value="Policy.ProbeUrlOverride"
+                               @bind-Value:after="NormalizeProbeUrl" placeholder="Use router default"/>
+                </div>
+                <div class="col-6 field"><label class="form-label" for="@Id("interval")">Probe interval (s)</label>
+                    <InputNumber id="@Id("interval")" class="form-control" @bind-Value="Policy.ProbeIntervalSeconds"
+                                 @bind-Value:after="NotifyChanged"/>
+                </div>
+                <div class="col-6 field"><label class="form-label" for="@Id("timeout")">Probe timeout (ms)</label>
+                    <InputNumber id="@Id("timeout")" class="form-control" @bind-Value="Policy.ProbeTimeoutMs"
+                                 @bind-Value:after="NotifyChanged"/>
+                </div>
+                <div class="col-6 field"><label class="form-label" for="@Id("tolerance")">Switch tolerance (ms)</label>
+                    <InputNumber id="@Id("tolerance")" class="form-control" @bind-Value="Policy.SwitchToleranceMs"
+                                 @bind-Value:after="NotifyChanged"/>
+                </div>
+                <div class="col-6 field"><label class="form-label" for="@Id("fail")">Fail threshold</label>
+                    <InputNumber id="@Id("fail")" class="form-control" @bind-Value="Policy.FailThreshold"
+                                 @bind-Value:after="NotifyChanged"/>
+                </div>
+                <div class="col-6 field"><label class="form-label" for="@Id("recover")">Recover threshold</label>
+                    <InputNumber id="@Id("recover")" class="form-control" @bind-Value="Policy.RecoverThreshold"
+                                 @bind-Value:after="NotifyChanged"/>
+                </div>
+                <div class="col-6 field">
+                    <div class="form-check form-switch">
+                        <InputCheckbox id="@Id("reactive")" class="form-check-input"
+                                       @bind-Value="Policy.ReactiveFailover" @bind-Value:after="NotifyChanged"/>
+                        <label class="form-check-label" for="@Id("reactive")">Reactive failover</label></div>
+                </div>
+            </div>
+        </details>
+
+        <section class="router-policy-drawer__section router-policy-preview" aria-labelledby="@Id("preview-title")">
+            <div class="d-flex align-items-center justify-content-between gap-2">
+                <h3 class="h6 mb-0" id="@Id("preview-title")">Live preview</h3>
+                <div class="d-flex align-items-center gap-2 w-auto flex-shrink-0"><label
+                        class="form-label mb-0 text-nowrap" for="@Id("preview-node")">Preview as</label>
+                    <InputSelect id="@Id("preview-node")" class="form-select form-select-sm"
+                                 @bind-Value="_previewNodeId">
+                        <option value="">Select node</option>
+                        @foreach (var node in Nodes)
+                        {
+                            <option value="@node.NodeId">@node.Name</option>
+                        }
+                    </InputSelect>
+                </div>
+            </div>
+            @{ var preview = PreviewTier(); }
+            @if (preview.Tiers.Count > 0)
+            {
+                <ol class="list-unstyled mb-0" aria-live="polite">
+                    @foreach (var tier in preview.Tiers.Select((value, index) => (value, index)))
+                    {
+                        <li>
+                            <strong>Tier @(tier.index + 1) (@(tier.value.All(candidate => candidate.ViaNodeId is null) ? "Local" : tier.value.All(candidate => candidate.ViaNodeId is not null) ? "Via mesh" : "Local / Via mesh")):</strong> @string.Join(", ", tier.value.Select(PreviewCandidateLabel))
+                        </li>
+                    }
+                </ol>
+            }
+            else
+            {
+                <p class="text-body-secondary mb-0">No candidates on this node.</p>
+            }
+            @if (preview.Excluded.Count > 0)
+            {
+                <p class="mb-0"><strong>Excluded:</strong> @string.Join(", ", preview.Excluded.Select(DisplayAtomic))
+                </p>
+            }
+            <p class="mb-0"><strong>Fallback:</strong> @Policy.Fallback</p>
+        </section>
+    </div>
+</RouterDrawer>
+
+@code {
+    [Parameter][EditorRequired] public RouterPolicy Policy { get; set; } = new();
+    [Parameter] public IReadOnlyList<RouterPolicy> Policies { get; set; } = [];
+    [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter] public IReadOnlyList<RouterExit> Exits { get; set; } = [];
+    [Parameter] public IReadOnlyList<RouterNodeTags> NodeTags { get; set; } = [];
+    [CascadingParameter] private RouterDisplayNames Names { get; set; } = RouterDisplayNames.Empty;
+    [Parameter] public EventCallback Changed { get; set; }
+    [Parameter] public EventCallback DeleteRequested { get; set; }
+    [Parameter] public EventCallback Closed { get; set; }
+
+    private Guid? _previewNodeId;
+    private ElementReference _tierList;
+    private IJSObjectReference? _reorderModule;
+    private DotNetObjectReference<RouterPolicyDrawer>? _reorderReference;
+    private bool _reorderAttached;
+    private (Guid TierId, bool Include)? _openList;
+    private readonly int _highlightedSuggestion = -1;
+    private readonly Dictionary<(Guid TierId, bool Include), string> _drafts = [];
+    private readonly HashSet<Guid> _expandedExclude = [];
+    private readonly Dictionary<RouterPolicyTier, Guid> _tierIds = new(ReferenceEqualityComparer.Instance);
+    private string PolicyTitle => string.IsNullOrWhiteSpace(Policy.Name) ? "New policy" : Policy.Name;
+    private string Id(string suffix)
+    {
+        return $"router-policy-{Policy.Id:N}-{suffix}";
+    }
+
+    private Guid TierId(RouterPolicyTier tier)
+    {
+        if (!_tierIds.TryGetValue(tier, out var id)) _tierIds[tier] = id = Guid.NewGuid();
+        return id;
+    }
+
+    private RouterPolicyResolver Resolver => new(new RouterSettingsDto { Exits = Exits.ToList(), Policies = Policies.Count == 0 ? [Policy] : Policies.ToList(), NodeTags = NodeTags.ToList() }, Nodes.Select(node => node.NodeId));
+
+    protected override void OnParametersSet()
+    {
+        if (_previewNodeId is null || Nodes.All(node => node.NodeId != _previewNodeId)) _previewNodeId = Nodes.FirstOrDefault()?.NodeId;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (Policy.Tiers.Count == 0) return;
+        _reorderModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/ui/Components/Router/RouterPolicyDrawer.razor.js");
+        _reorderReference ??= DotNetObjectReference.Create(this);
+        if (!_reorderAttached)
+        {
+            await _reorderModule.InvokeVoidAsync("attach", _tierList, _reorderReference);
+            _reorderAttached = true;
+        }
+        else await _reorderModule.InvokeVoidAsync("refresh", _tierList);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_reorderAttached && _reorderModule is not null) await _reorderModule.InvokeVoidAsync("dispose", _tierList);
+        _reorderReference?.Dispose();
+        if (_reorderModule is not null) await _reorderModule.DisposeAsync();
+    }
+
+    private RouterPolicyPreview PreviewTier()
+    {
+        if (Policy.Tiers.Count == 0) return new RouterPolicyPreview(new RouterPolicyTierResolution([], []), []);
+        var included = new List<RouterPolicyResolvedAtomic>();
+        var excluded = new List<RouterPolicyResolvedAtomic>();
+        var expanded = new List<IReadOnlyList<RouterPolicyCandidate>>();
+        var hosts = Nodes.Where(node => !node.SiteOnly).Select(node => node.NodeId).ToArray();
+        foreach (var tier in Policy.Tiers)
+        {
+            var resolution = Resolver.ResolveTier(tier);
+            included.AddRange(resolution.Included);
+            excluded.AddRange(resolution.Excluded);
+            if (_previewNodeId is { } nodeId)
+                expanded.AddRange(RouterPolicyResolver.ExpandTier(tier, resolution.Included, nodeId, hosts));
+        }
+
+        return new RouterPolicyPreview(new RouterPolicyTierResolution(included.Distinct().ToArray(), excluded.Distinct().ToArray()), expanded);
+    }
+
+    private string PreviewCandidateLabel(RouterPolicyCandidate candidate) => candidate.Atomic.Exit is { } exit
+        ? $"{Names.Exit(exit)}{(candidate.ViaNodeId is {
+    } nodeId? $" via {NodeName(nodeId)}" : string.Empty)
+}
+
+"
+: candidate.ViaNodeId is { } via ? $"{NodeName(candidate.Atomic.Id)} via {NodeName(via)}" : NodeName(candidate.Atomic.Id);
+private string DisplayAtomic(RouterPolicyResolvedAtomic atomic) => atomic.Exit is { } exit ? Names.Exit(exit) : NodeName(atomic.Id);
+private string NodeName(Guid id) => Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? id.ToString("D");
+private string DisplayExpression(string expression) => string.Join(" | ", expression.Split('|', StringSplitOptions.TrimEntries).Select(alternative => string.Join(" + ", alternative.Split('+', StringSplitOptions.TrimEntries).Select(DisplayAtom))));
+private string DisplayAtom(string atom)
+{
+if (atom.StartsWith('@') && Guid.TryParse(atom[1..], out var policyId)) return $"
+@{ Policies.FirstOrDefault(policy => policy.Id == policyId)?.Name ?? policyId.ToString("D") }
+";
+if (atom.StartsWith("node:", StringComparison.OrdinalIgnoreCase) && Guid.TryParse(atom[5..], out var nodeId)) return $"Node · {NodeName(nodeId)}";
+if (atom.StartsWith("exit:", StringComparison.OrdinalIgnoreCase) && Guid.TryParse(atom[5..], out var exitId)) return $"Exit · {Names.Exit(Exits.FirstOrDefault(exit => exit.Id == exitId) ?? new RouterExit { Id = exitId })}";
+return atom switch { "type:node" => "All nodes", "type:proxy" => "All proxies", "type:warp" => "All WARP", "type:direct" => "All direct", _ => atom };
+}
+
+private IEnumerable<(string Group, string Value, string Label, string Hint)> Suggestions =>
+Exits.Select(exit => ("Exits", $"exit:{exit.Id:D}", Names.Exit(exit), ExitHint(exit)))
+.Concat(Nodes.Select(node => ("Nodes", $"node:{node.NodeId:D}", node.Name, "Node")))
+.Concat(Exits.SelectMany(exit => exit.Tags.Select(tag => ("Tags", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", "Tag"))))
+.Concat(NodeTags.SelectMany(item => item.Tags.Select(tag => ("Tags", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", $"#{RouterPolicyResolver.NormalizeManualTag(tag)}", "Tag"))))
+.Concat(Policies.Where(policy => policy.Id != Policy.Id).Select(policy => ("Policies", $"
+@{
+    policy.Id:D
+}
+", policy.Name, "Policy")))
+.Concat(new[] { ("type:node", "All nodes", "type:node"), ("type:proxy", "All proxies", "type:proxy"), ("type:warp", "All WARP", "type:warp"), ("type:direct", "All direct", "type:direct") }
+.Select(item => ("Types", item.Item1, item.Item2, item.Item3)))
+.Concat(KnownProtocols().Select(protocol => ("Types", $"proto:{protocol}", $"proto:{protocol}", $"proto:{protocol}")))
+.DistinctBy(item => item.Item2, StringComparer.OrdinalIgnoreCase);
+
+private string GetDraft(RouterPolicyTier tier, bool include) => _drafts.GetValueOrDefault((TierId(tier), include), string.Empty);
+private void OpenSuggestions(RouterPolicyTier tier, bool include) { _openList = (TierId(tier), include); _highlightedSuggestion = -1; }
+private void CloseSuggestions(FocusEventArgs _) => _openList = null;
+private void SetDraft(RouterPolicyTier tier, bool include, string? value) { _drafts[(TierId(tier), include)] = value ?? string.Empty; _openList = (TierId(tier), include); _highlightedSuggestion = -1; }
+private async Task HandleInputKey(KeyboardEventArgs args, RouterPolicyTier tier, bool include)
+{
+var visible = VisibleSuggestions(tier, include).ToArray();
+if (args.Key == "Escape") { _openList = null; return; }
+if (args.Key == "ArrowDown" || args.Key == "ArrowUp")
+{
+if (visible.Length == 0) return;
+_openList = (TierId(tier), include);
+_highlightedSuggestion = args.Key == "ArrowDown"
+? (_highlightedSuggestion + 1) % visible.Length
+: (_highlightedSuggestion <= 0 ? visible.Length - 1 : _highlightedSuggestion - 1);
+return;
+}
+if (args.Key is not ("Enter" or ",") || _openList != (TierId(tier), include)) return;
+var draft = GetDraft(tier, include).Trim();
+var prefix = draft.Contains('+') ? draft[..(draft.LastIndexOf('+') + 1)] + " " : string.Empty;
+var term = draft.Contains('+') ? draft[(draft.LastIndexOf('+') + 1)..].Trim() : draft;
+var match = _highlightedSuggestion >= 0 && _highlightedSuggestion < visible.Length
+? visible[_highlightedSuggestion]
+: Suggestions.FirstOrDefault(item => item.Value.Equals(term, StringComparison.OrdinalIgnoreCase) || item.Label.Equals(term, StringComparison.OrdinalIgnoreCase));
+await AddExpressionAsync(tier, include, string.IsNullOrEmpty(match.Value) ? draft : prefix + match.Value);
+}
+private async Task AddExpressionAsync(RouterPolicyTier tier, bool include, string expression)
+{
+var list = include ? tier.Include : tier.Exclude;
+if (!ContainsCanonical(list, expression)) list.Add(expression);
+_drafts[(TierId(tier), include)] = string.Empty; _openList = null; _highlightedSuggestion = -1;
+await NotifyChanged();
+}
+private async Task RemoveExpressionAsync(RouterPolicyTier tier, bool include, string expression) { (include ? tier.Include : tier.Exclude).Remove(expression); await NotifyChanged(); }
+private void ExpandExclude(RouterPolicyTier tier) { _expandedExclude.Add( TierId(tier)); _openList = ( TierId(tier), false); }
+private void AddTier() { Policy.Tiers.Add(new RouterPolicyTier { Mode = RouterPolicyTierMode.UrlTest, MeshStrategy = RouterPolicyMeshStrategy.LocalFirst }); _ = NotifyChanged(); }
+private void RemoveTier(RouterPolicyTier tier) { if (Policy.Tiers.Count > 1) { Policy.Tiers.Remove(tier); _ = NotifyChanged(); } }
+[JSInvokable]
+public async Task ReorderTierAsync(string tierId, int targetIndex)
+{
+if (!Guid.TryParse(tierId, out var id)) return;
+var from = Policy.Tiers.FindIndex(tier => TierId(tier) == id);
+if (from < 0 || targetIndex < 0 || targetIndex >= Policy.Tiers.Count || from == targetIndex) return;
+var tier = Policy.Tiers[from]; Policy.Tiers.RemoveAt(from); Policy.Tiers.Insert(targetIndex, tier);
+await NotifyChanged();
+}
+private IEnumerable<(string Group, string Value, string Label, string Hint)> VisibleSuggestions(RouterPolicyTier tier, bool include)
+{
+var input = GetDraft(tier, include);
+var prefix = input.Contains('+') ? input[..(input.LastIndexOf('+') + 1)] + " " : string.Empty;
+var term = input.Contains('+') ? input[(input.LastIndexOf('+') + 1)..].Trim() : input.Trim();
+var current = include ? tier.Include : tier.Exclude;
+return Suggestions.Where(option => !ContainsCanonical(current, prefix + option.Value) &&
+(term.Length == 0 || option.Label.Contains(term, StringComparison.OrdinalIgnoreCase) || option.Value.Contains(term, StringComparison.OrdinalIgnoreCase)) &&
+(!option.Value.StartsWith("proto:", StringComparison.OrdinalIgnoreCase) ||
+term.StartsWith("proto:", StringComparison.OrdinalIgnoreCase) ||
+Exits.Any(exit => exit.Target is ExternalProxyExitTarget proxy &&
+string.Equals(proxy.Protocol, option.Value[6..], StringComparison.OrdinalIgnoreCase))));
+}
+
+private bool ContainsCanonical(IEnumerable
+<string> values, string candidate) => values.Any(value =>
+    RouterPolicyResolver.NormalizeExpression(value).Equals(RouterPolicyResolver.NormalizeExpression(candidate),
+    StringComparison.OrdinalIgnoreCase));
+
+    private string ExitHint(RouterExit exit) => exit.Target switch
+    {
+    ExternalProxyExitTarget target => target.Protocol,
+    LocalWarpExitTarget => "WARP",
+    LocalDirectExitTarget => "Direct",
+    _ => "Exit"
+    };
+
+    private IEnumerable
+    <string> KnownProtocols() => new[] { "vless", "trojan", "hy2", "ss" }
+        .Concat(Exits.Select(exit => exit.Target as ExternalProxyExitTarget)
+        .Where(target => target is not null).Select(target => target!.Protocol.Trim().ToLowerInvariant()))
+        .Where(protocol => protocol.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase);
+
+        private Task NotifyChanged() => Changed.InvokeAsync();
+        private Task NormalizeProbeUrl() { if (string.IsNullOrWhiteSpace(Policy.ProbeUrlOverride))
+        Policy.ProbeUrlOverride = null; return NotifyChanged(); }
+        }

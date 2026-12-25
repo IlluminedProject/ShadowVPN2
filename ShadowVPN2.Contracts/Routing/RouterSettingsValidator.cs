@@ -5,6 +5,8 @@ using FluentValidation;
 namespace ShadowVPN2.Contracts.Routing;
 
 public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRequest> {
+    private const string TagError = "Tags must be unique and contain only letters a–z, digits, underscores or hyphens";
+
     public RouterSettingsValidator() {
         RuleFor(x => x.Router).NotNull().WithMessage("Router settings are required");
         When(x => x.Router is not null, () => {
@@ -17,35 +19,62 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
             RuleFor(x => x.Router.Exits).NotNull().WithMessage("Exits collection is required");
             RuleForEach(x => x.Router.Exits).NotNull().WithMessage("Exit entries cannot be null").ChildRules(exit => {
                 exit.RuleFor(x => x.Id).NotEmpty();
+                exit.RuleFor(x => x.Tags).Must(ValidTags).WithMessage(TagError);
+                exit.RuleFor(x => x.Target)
+                    .Must(target => target is null || ValidScope(target.NodeScope, target.NodeIds))
+                    .WithMessage(
+                        "Exit node scope requires an empty list for All or unique non-empty node IDs for Include/Exclude");
                 exit.RuleFor(x => x.Target).NotNull().WithMessage("Exit target is required")
                     .SetInheritanceValidator(validators => {
                         validators.Add(CreateLocalWarpValidator());
                         validators.Add(CreateExternalProxyValidator());
                     });
                 exit.When(x => x.Target is not null, () => exit.RuleFor(x => x.Target).Must(target => target switch {
-                    NodeExitTarget node => node.NodeId != Guid.Empty,
                     LocalDirectExitTarget direct => IsAddress(direct.Inet4BindAddress, AddressFamily.InterNetwork) &&
                                                     IsAddress(direct.Inet6BindAddress, AddressFamily.InterNetworkV6),
                     LocalWarpExitTarget => true,
                     ExternalProxyExitTarget => true,
                     _ => false
-                }).WithMessage("Exit target must contain a valid node ID or valid IPv4/IPv6 bind addresses"));
+                }).WithMessage("Exit target must be supported and use valid IPv4/IPv6 bind addresses"));
             });
             RuleFor(x => x.Router.Exits).Must(UniqueExits).WithMessage("Exit IDs must be unique and non-empty");
-            RuleFor(x => x.Router.Groups).NotNull().WithMessage("Groups collection is required");
-            RuleForEach(x => x.Router.Groups).NotNull().WithMessage("Group entries cannot be null")
-                .ChildRules(group => {
-                    group.RuleFor(x => x.Id).NotEmpty();
-                    group.RuleFor(x => x.ExitIds).NotNull().NotEmpty().WithMessage("Groups require at least one exit")
-                        .Must(ids => ids is not null && ids.Distinct().Count() == ids.Count)
-                        .WithMessage("Group exit IDs must be unique");
-                    group.RuleFor(x => x.ProbeIntervalSeconds).GreaterThan(0);
-                    group.RuleFor(x => x.ProbeTimeoutMilliseconds).GreaterThan(0);
-                    group.RuleFor(x => x.SwitchToleranceMilliseconds).GreaterThanOrEqualTo(0);
-                    group.RuleFor(x => x.ProbeUrl).Must(url => url is null || IsHttpUrl(url))
-                        .WithMessage("Group probe URL must be an absolute HTTP or HTTPS URL");
+            RuleFor(x => x.Router.Policies).NotNull().WithMessage("Policies collection is required");
+            RuleForEach(x => x.Router.Policies).NotNull().WithMessage("Policy entries cannot be null")
+                .ChildRules(policy => {
+                    policy.RuleFor(x => x.Id).NotEmpty();
+                    policy.RuleFor(x => x.Name).NotEmpty();
+                    policy.RuleFor(x => x.Tiers).NotNull().NotEmpty().WithMessage("Policies require at least one tier");
+                    policy.RuleFor(x => x.Tiers).Must(tiers => tiers is not null && tiers.All(tier =>
+                            tier is not null &&
+                            tier.Include is not null && tier.Exclude is not null &&
+                            tier.Include.All(RouterPolicyResolver.IsValidExpression) &&
+                            tier.Exclude.All(RouterPolicyResolver.IsValidExpression)))
+                        .WithMessage("Policy include and exclude expressions are invalid");
+                    policy.RuleFor(x => x.Fallback).IsInEnum();
+                    policy.RuleFor(x => x.ProbeUrlOverride).Must(url => url is null || IsHttpUrl(url))
+                        .WithMessage("Policy probe URL must be an absolute HTTP or HTTPS URL");
+                    policy.RuleFor(x => x.ProbeIntervalSeconds).GreaterThan(0);
+                    policy.RuleFor(x => x.ProbeTimeoutMs).GreaterThanOrEqualTo(100);
+                    policy.RuleFor(x => x.SwitchToleranceMs).GreaterThanOrEqualTo(0);
+                    policy.RuleFor(x => x.FailThreshold).GreaterThan(0);
+                    policy.RuleFor(x => x.RecoverThreshold).GreaterThan(0);
+                    policy.RuleForEach(x => x.Tiers).NotNull().ChildRules(tier => {
+                        tier.RuleFor(x => x.Mode).IsInEnum();
+                        tier.RuleFor(x => x.MeshStrategy).IsInEnum();
+                    });
+                    policy.RuleFor(x => x.ProbeTimeoutMs)
+                        .Must((item, timeout) => timeout <= item.ProbeIntervalSeconds * 1000L)
+                        .WithMessage("Policy probe timeout must not exceed its interval");
                 });
-            RuleFor(x => x.Router.Groups).Must(UniqueGroups).WithMessage("Group IDs must be unique and non-empty");
+            RuleFor(x => x.Router.Policies).Must(UniquePolicies).WithMessage("Policy IDs must be unique and non-empty");
+            RuleFor(x => x.Router.NodeTags).NotNull().WithMessage("Node tags collection is required");
+            RuleForEach(x => x.Router.NodeTags).NotNull().ChildRules(tags => {
+                tags.RuleFor(x => x.NodeId).NotEmpty();
+                tags.RuleFor(x => x.Tags).Must(ValidTags).WithMessage(TagError);
+            });
+            RuleFor(x => x.Router.NodeTags).Must(items => items is not null && items.All(item => item is not null) &&
+                                                          items.Select(x => x.NodeId).Distinct().Count() == items.Count)
+                .WithMessage("Node tag entries require unique node IDs");
             RuleFor(x => x.Router.Rules).NotNull().WithMessage("Rules collection is required");
             RuleForEach(x => x.Router.Rules).NotNull().WithMessage("Rule entries cannot be null").ChildRules(rule => {
                 rule.RuleFor(x => x.Id).NotEmpty();
@@ -135,36 +164,26 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                                                                                   item is not null &&
                                                                                   RouteResolves(request.Router,
                                                                                       item.Route)))
-                .WithMessage("Node default route targets and backup groups must refer to configured exits or groups");
-            RuleFor(x => x.Router.Groups).Must((request, groups) => groups is not null && groups.All(group =>
-                    group is not null && group.ExitIds is not null && group.ExitIds.All(id =>
-                        request.Router.Exits is not null &&
-                        request.Router.Exits.Any(exit => exit is not null && exit.Id == id))))
-                .WithMessage("Every group exit ID must refer to a configured exit");
+                .WithMessage("Node default route targets must refer to configured policies");
+            RuleFor(x => x.Router.Policies).Must(PolicyReferencesResolve)
+                .WithMessage("Policy references must refer to configured policies");
+            RuleFor(x => x.Router.Policies).Must(PoliciesAreAcyclic)
+                .WithMessage("Policy references must not contain cycles");
             RuleFor(x => x.Router.Rules)
                 .Must((request, rules) => rules is not null &&
                                           rules.All(rule =>
                                               rule is not null && RouteResolves(request.Router, rule.Route)))
-                .WithMessage("Route targets and backup groups must refer to configured exits or groups");
+                .WithMessage("Route targets must refer to configured policies");
             RuleFor(x => x.Router.DefaultRoute).Must(route => route is not null)
                 .WithMessage("Default route is required");
             RuleFor(x => x.Router.DefaultRoute).Must((request, route) => RouteResolves(request.Router, route))
-                .WithMessage("Default route targets and backup groups must refer to configured exits or groups");
+                .WithMessage("Default route targets must refer to configured policies");
         });
     }
 
     private static InlineValidator<ExternalProxyExitTarget> CreateExternalProxyValidator() {
         var validator = new InlineValidator<ExternalProxyExitTarget>();
         validator.RuleFor(x => x.OutboundJson).NotEmpty().Unless(x => x.HasSecret);
-        validator.RuleFor(x => x.NodeScope).IsInEnum();
-        validator.RuleFor(x => x.NodeIds).Must((item, ids) => item.NodeScope switch {
-            RouterRuleNodeScope.All => ids is null || ids.Count == 0,
-            RouterRuleNodeScope.Include or RouterRuleNodeScope.Exclude => ids is { Count: > 0 } &&
-                                                                          ids.All(id => id != Guid.Empty) &&
-                                                                          ids.Distinct().Count() == ids.Count,
-            _ => false
-        }).WithMessage(
-            "External proxy node scope requires an empty node list for All or unique non-empty node IDs for Include/Exclude");
         return validator;
     }
 
@@ -224,17 +243,19 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
     }
 
     private static bool RouteResolves(RouterSettingsDto? settings, RouterRoute? route) {
-        return settings is not null &&
-               route is not null && route.Kind switch {
-                   RouterRouteKind.Exit => route.TargetId.HasValue && settings.Exits is not null &&
-                                           settings.Exits.Any(item => item is not null && item.Id == route.TargetId),
-                   RouterRouteKind.Group => route.TargetId.HasValue && settings.Groups is not null &&
-                                            settings.Groups.Any(item => item is not null && item.Id == route.TargetId),
-                   RouterRouteKind.Local or RouterRouteKind.Block => !route.TargetId.HasValue,
-                   _ => false
-               } && (!route.BackupGroupId.HasValue || (settings.Groups is not null &&
-                                                       settings.Groups.Any(item =>
-                                                           item is not null && item.Id == route.BackupGroupId)));
+        if (settings is null || route is null) return false;
+        return route.Kind switch {
+            RouterRouteKind.Policy => route.TargetId.HasValue && settings.Policies is not null &&
+                                      settings.Policies.Any(item => item is not null && item.Id == route.TargetId),
+            RouterRouteKind.Selector => true,
+            RouterRouteKind.Local or RouterRouteKind.Block => !route.TargetId.HasValue && route.TargetSelector is null,
+            _ => false
+        };
+    }
+
+    private static bool UniquePolicies(IReadOnlyCollection<RouterPolicy?>? items) {
+        return items is not null && items.All(item => item is not null && item.Id != Guid.Empty) &&
+               items.Select(item => item!.Id).Distinct().Count() == items.Count;
     }
 
     private static bool UniqueExits(IReadOnlyCollection<RouterExit?>? items) {
@@ -243,10 +264,64 @@ public sealed class RouterSettingsValidator : AbstractValidator<RouterSettingsRe
                items.Select(item => item!.Id).Distinct().Count() == items.Count;
     }
 
-    private static bool UniqueGroups(IReadOnlyCollection<RouterGroup?>? items) {
-        return items is not null &&
-               items.All(item => item is not null && item.Id != Guid.Empty) &&
-               items.Select(item => item!.Id).Distinct().Count() == items.Count;
+    private static bool ValidTags(IReadOnlyCollection<string>? tags) {
+        return tags is not null &&
+               tags.All(tag =>
+                   tag is not null &&
+                   RouterPolicyResolver.IsValidManualTag(
+                       RouterPolicyResolver.NormalizeManualTag(
+                           tag))) &&
+               tags.Select(RouterPolicyResolver
+                       .NormalizeManualTag)
+                   .Distinct(StringComparer.Ordinal).Count() ==
+               tags.Count;
+    }
+
+    private static bool ValidScope(RouterRuleNodeScope scope, IReadOnlyCollection<Guid>? ids) {
+        return scope switch {
+            RouterRuleNodeScope.All => ids is null or { Count: 0 },
+            RouterRuleNodeScope.Include or RouterRuleNodeScope.Exclude => ids is { Count: > 0 } &&
+                                                                          ids.All(id => id != Guid.Empty) &&
+                                                                          ids.Distinct().Count() == ids.Count,
+            _ => false
+        };
+    }
+
+    private static IEnumerable<Guid> PolicyReferences(RouterPolicy policy) {
+        foreach (var tier in policy.Tiers ?? []) {
+            if (tier is null) continue;
+            foreach (var expression in (tier.Include ?? []).Concat(tier.Exclude ?? [])) {
+                if (!RouterPolicyResolver.IsValidExpression(expression)) continue;
+                foreach (var term in expression.Split('|', StringSplitOptions.TrimEntries)
+                             .SelectMany(alternative => alternative.Split('+', StringSplitOptions.TrimEntries))) {
+                    if (RouterPolicyResolver.TryPolicyReference(term, out var id))
+                        yield return id;
+                }
+            }
+        }
+    }
+
+    private static bool PolicyReferencesResolve(IReadOnlyCollection<RouterPolicy?>? policies) {
+        if (!UniquePolicies(policies)) return true;
+        var ids = policies!.Select(policy => policy!.Id).ToHashSet();
+        return policies!.SelectMany(policy => PolicyReferences(policy!)).All(ids.Contains);
+    }
+
+    private static bool PoliciesAreAcyclic(IReadOnlyCollection<RouterPolicy?>? policies) {
+        if (!UniquePolicies(policies)) return true;
+        var edges = policies!.ToDictionary(policy => policy!.Id,
+            policy => PolicyReferences(policy!).Distinct().ToArray());
+        var active = new HashSet<Guid>();
+        var done = new HashSet<Guid>();
+        return edges.Keys.All(Visit);
+
+        bool Visit(Guid id) {
+            if (done.Contains(id) || !edges.TryGetValue(id, out var children)) return true;
+            if (!active.Add(id) || !children.All(Visit)) return false;
+            active.Remove(id);
+            done.Add(id);
+            return true;
+        }
     }
 
     private static bool UniqueRules(IReadOnlyCollection<RouterRule?>? items) {

@@ -7,24 +7,37 @@ namespace ShadowVPN2.Tests;
 
 public sealed class NodeWarpPoolServiceTests {
     [Fact]
-    public void Used_targets_include_group_default_and_backup_group_routes() {
+    public void Warp_host_activates_for_remote_rules_and_local_fallback_tiers() {
         var localNodeId = Guid.NewGuid();
-        var primary = new RouterExit { Id = Guid.NewGuid(), Target = LocalWarpExitTarget.CreateDefault() };
-        var backup = new RouterExit { Id = Guid.NewGuid(), Target = LocalWarpExitTarget.CreateDefault() };
-        var primaryGroup = new RouterGroup { Id = Guid.NewGuid(), ExitIds = [primary.Id] };
-        var backupGroup = new RouterGroup { Id = Guid.NewGuid(), ExitIds = [backup.Id] };
+        var remoteNodeId = Guid.NewGuid();
+        var primary = new RouterExit { Target = LocalWarpExitTarget.CreateDefault() };
+        var backup = new RouterExit { Target = LocalWarpExitTarget.CreateDefault() };
+        primary.Target.NodeScope = RouterRuleNodeScope.Include;
+        primary.Target.NodeIds = [localNodeId];
+        backup.Target.NodeScope = RouterRuleNodeScope.Include;
+        backup.Target.NodeIds = [remoteNodeId];
+        var policy = new RouterPolicy {
+            Name = "Warp fallback", Tiers = [
+                new RouterPolicyTier { Include = [$"exit:{primary.Id:D}"] },
+                new RouterPolicyTier { Include = [$"exit:{backup.Id:D}"] }
+            ]
+        };
         var router = new RouterConfiguration {
-            Enabled = true, Exits = [primary, backup], Groups = [primaryGroup, backupGroup],
-            DefaultRoute = new RouterRoute {
-                Kind = RouterRouteKind.Group, TargetId = primaryGroup.Id,
-                FailureAction = RouterFailureAction.BackupGroup, BackupGroupId = backupGroup.Id
-            }
+            Enabled = true, Exits = [primary, backup], Policies = [policy],
+            NodeDefaultRoutes = [
+                new RouterNodeDefaultRoute {
+                    NodeId = remoteNodeId,
+                    Route = new RouterRoute { Kind = RouterRouteKind.Policy, TargetId = policy.Id }
+                }
+            ]
         };
 
-        var used = NodeWarpPoolService.GetUsedLocalWarpExitIds(router, localNodeId);
-
-        Assert.Contains(primary.Id, used);
-        Assert.Contains(backup.Id, used);
+        Assert.Equal([primary.Id],
+            NodeWarpPoolService.GetUsedLocalWarpExitIds(router, localNodeId, [localNodeId, remoteNodeId]));
+        Assert.Equal([backup.Id],
+            NodeWarpPoolService.GetUsedLocalWarpExitIds(router, remoteNodeId, [localNodeId, remoteNodeId]));
+        primary.AllowMeshFallback = false;
+        Assert.Empty(NodeWarpPoolService.GetUsedLocalWarpExitIds(router, localNodeId, [localNodeId, remoteNodeId]));
     }
 
     [Fact]

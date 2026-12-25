@@ -1,3 +1,3 @@
 namespace ShadowVPN2.Contracts.Routing;
 
-public enum RouterRouteKind { Local, Block, Exit, Group }
+public enum RouterRouteKind { Local, Block, Policy, Selector }

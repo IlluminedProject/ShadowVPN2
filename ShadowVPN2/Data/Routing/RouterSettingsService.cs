@@ -27,7 +27,8 @@ public sealed class RouterSettingsService(
                 ? CopyExit(exit, proxy, proxy.Protocol, proxy.Endpoint, includeSecrets ? proxy.OutboundJson : null,
                     !string.IsNullOrWhiteSpace(proxy.OutboundJson))
                 : exit).ToList(),
-            Groups = configuration.Router.Groups,
+            Policies = configuration.Router.Policies,
+            NodeTags = configuration.Router.NodeTags,
             Rules = configuration.Router.Rules,
             RuleSetSources = configuration.Router.RuleSetSources,
             NodeDefaultRoutes = configuration.Router.NodeDefaultRoutes,
@@ -57,7 +58,10 @@ public sealed class RouterSettingsService(
                 RelayPort = request.Router.RelayPort,
                 DefaultProbeUrl = request.Router.DefaultProbeUrl,
                 Exits = request.Router.Exits.Select(exit => PrepareExit(exit, configuration.Router.Exits)).ToList(),
-                Groups = request.Router.Groups,
+                Policies = request.Router.Policies,
+                NodeTags = request.Router.NodeTags.Select(item => new RouterNodeTags {
+                    NodeId = item.NodeId, Tags = item.Tags.Select(RouterPolicyResolver.NormalizeManualTag).ToList()
+                }).ToList(),
                 Rules = request.Router.Rules,
                 RuleSetSources = request.Router.RuleSetSources,
                 NodeDefaultRoutes = request.Router.NodeDefaultRoutes,
@@ -85,7 +89,13 @@ public sealed class RouterSettingsService(
     }
 
     private static RouterExit PrepareExit(RouterExit exit, List<RouterExit> savedExits) {
-        if (exit.Target is not ExternalProxyExitTarget proxy) return exit;
+        if (exit.Target is not ExternalProxyExitTarget proxy) {
+            return new RouterExit {
+                Id = exit.Id, Name = exit.Name, Target = exit.Target, AllowMeshFallback = exit.AllowMeshFallback,
+                Tags = exit.Tags.Select(RouterPolicyResolver.NormalizeManualTag).ToList()
+            };
+        }
+
         if (string.IsNullOrWhiteSpace(proxy.OutboundJson)) {
             var saved = FindProxy(savedExits, exit.Id);
             if (saved is null || string.IsNullOrWhiteSpace(saved.OutboundJson)) {
@@ -112,6 +122,8 @@ public sealed class RouterSettingsService(
         return new RouterExit {
             Id = exit.Id,
             Name = exit.Name,
+            Tags = exit.Tags.Select(RouterPolicyResolver.NormalizeManualTag).ToList(),
+            AllowMeshFallback = exit.AllowMeshFallback,
             Target = new ExternalProxyExitTarget {
                 Protocol = protocol, Endpoint = endpoint, OutboundJson = outboundJson, HasSecret = hasSecret,
                 NodeScope = proxy.NodeScope, NodeIds = proxy.NodeIds is null ? [] : [.. proxy.NodeIds]

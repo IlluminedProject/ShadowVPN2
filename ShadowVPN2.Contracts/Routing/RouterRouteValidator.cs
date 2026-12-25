@@ -4,19 +4,15 @@ namespace ShadowVPN2.Contracts.Routing;
 
 public sealed class RouterRouteValidator : AbstractValidator<RouterRoute> {
     public RouterRouteValidator() {
-        RuleFor(x => x.TargetId).NotNull().WithMessage("Exit and group routes require a target")
-            .When(x => x.Kind is RouterRouteKind.Exit or RouterRouteKind.Group);
-        RuleFor(x => x.TargetId).Null().WithMessage("Local and block routes cannot have a target")
-            .When(x => x.Kind is RouterRouteKind.Local or RouterRouteKind.Block);
-        RuleFor(x => x.FailureAction).Must((route, action) =>
-                route.Kind is RouterRouteKind.Exit or RouterRouteKind.Group || action == RouterFailureAction.Block)
-            .WithMessage("Local and block routes only support the Block failure action");
-        RuleFor(x => x.BackupGroupId).NotNull().WithMessage("BackupGroup failure action requires a backup group")
-            .When(x => x.FailureAction == RouterFailureAction.BackupGroup);
-        RuleFor(x => x.BackupGroupId).Null().WithMessage("Backup group is only valid with BackupGroup failure action")
-            .When(x => x.FailureAction != RouterFailureAction.BackupGroup);
-        RuleFor(x => x.BackupGroupId).Must((route, id) => id != route.TargetId)
-            .WithMessage("Backup group must differ from the target group")
-            .When(x => x.BackupGroupId.HasValue && x.Kind == RouterRouteKind.Group);
+        RuleFor(x => x.TargetId).NotNull().WithMessage("Policy routes require a policy target")
+            .When(x => x.Kind == RouterRouteKind.Policy);
+        RuleFor(x => x.TargetId).Null().WithMessage("Only policy routes can have an ID target")
+            .When(x => x.Kind != RouterRouteKind.Policy);
+        RuleFor(x => x.TargetSelector).Must(RouterPolicyResolver.IsValidSelector)
+            .WithMessage("Selector routes require a valid tag, node or exit selector")
+            .When(x => x.Kind == RouterRouteKind.Selector);
+        RuleFor(x => x.TargetSelector).Null().WithMessage("Only selector routes can have a selector")
+            .When(x => x.Kind != RouterRouteKind.Selector);
+        RuleFor(x => x.Kind).IsInEnum();
     }
 }

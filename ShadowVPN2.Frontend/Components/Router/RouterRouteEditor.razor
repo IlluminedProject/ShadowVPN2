@@ -4,116 +4,57 @@
             <label class="form-label" for="@($"route-{_id}-kind")">Target</label>
             <InputSelect id="@($"route-{_id}-kind")" class="form-select" @bind-Value="Route.Kind"
                          @bind-Value:after="RouteKindChanged">
-                @foreach (var kind in Enum.GetValues<RouterRouteKind>())
-                {
-                    <option value="@kind">@kind</option>
-                }
+                <option value="@RouterRouteKind.Local">Local</option>
+                <option value="@RouterRouteKind.Block">Block</option>
+                <option value="@RouterRouteKind.Policy">Policy</option>
+                <option value="@RouterRouteKind.Selector">Selector</option>
             </InputSelect>
         </div>
-
-        @if (Route.Kind == RouterRouteKind.Exit)
+        @if (Route.Kind == RouterRouteKind.Policy)
         {
             <div class="field">
-                <label class="form-label" for="@($"route-{_id}-exit")">Exit</label>
-                <InputSelect id="@($"route-{_id}-exit")" class="form-select" TValue="Guid?"
+                <label class="form-label" for="@($"route-{_id}-policy")">Policy</label>
+                <InputSelect id="@($"route-{_id}-policy")" class="form-select" TValue="Guid?"
                              @bind-Value="Route.TargetId" @bind-Value:after="NotifyChanged">
-                    <option value="">Select exit</option>
-                    @foreach (var exit in Exits)
+                    <option value="">Select policy</option>
+                    @foreach (var policy in Policies)
                     {
-                        <option value="@exit.Id">@ExitName(exit)</option>
+                        <option value="@policy.Id">@PolicyName(policy)</option>
                     }
                 </InputSelect>
             </div>
         }
-        else if (Route.Kind == RouterRouteKind.Group)
+        else if (Route.Kind == RouterRouteKind.Selector)
         {
             <div class="field">
-                <label class="form-label" for="@($"route-{_id}-group")">Group</label>
-                <InputSelect id="@($"route-{_id}-group")" class="form-select" TValue="Guid?"
-                             @bind-Value="Route.TargetId" @bind-Value:after="NotifyChanged">
-                    <option value="">Select group</option>
-                    @foreach (var group in Groups)
-                    {
-                        <option value="@group.Id">@GroupName(group)</option>
-                    }
-                </InputSelect>
+                <label class="form-label" for="@($"route-{_id}-selector")">Selector</label>
+                <InputText id="@($"route-{_id}-selector")" class="form-control" @bind-Value="Route.TargetSelector"
+                           @bind-Value:after="NotifyChanged" placeholder="Selector tag"/>
             </div>
-        }
-
-        @if (Route.Kind is RouterRouteKind.Exit or RouterRouteKind.Group)
-        {
-            <div class="field">
-                <label class="form-label" for="@($"route-{_id}-failure")">On failure</label>
-                <InputSelect id="@($"route-{_id}-failure")" class="form-select" @bind-Value="Route.FailureAction"
-                             @bind-Value:after="FailureActionChanged">
-                    @foreach (var action in Enum.GetValues<RouterFailureAction>())
-                    {
-                        <option value="@action">@action</option>
-                    }
-                </InputSelect>
-            </div>
-
-            @if (Route.FailureAction == RouterFailureAction.BackupGroup)
-            {
-                <div class="field">
-                    <label class="form-label" for="@($"route-{_id}-backup")">Backup group</label>
-                    <InputSelect id="@($"route-{_id}-backup")" class="form-select" TValue="Guid?"
-                                 @bind-Value="Route.BackupGroupId" @bind-Value:after="NotifyChanged">
-                        <option value="">Select group</option>
-                        @foreach (var group in Groups)
-                        {
-                            <option value="@group.Id">@GroupName(group)</option>
-                        }
-                    </InputSelect>
-                </div>
-            }
         }
     </div>
 </section>
-
 @code {
     [Parameter][EditorRequired] public RouterRoute Route { get; set; } = new();
-    [Parameter][EditorRequired] public IReadOnlyList<RouterExit> Exits { get; set; } = [];
-    [Parameter][EditorRequired] public IReadOnlyList<RouterGroup> Groups { get; set; } = [];
+    [Parameter][EditorRequired] public IReadOnlyList<RouterPolicy> Policies { get; set; } = [];
     [Parameter][EditorRequired] public string Label { get; set; } = string.Empty;
     [Parameter] public EventCallback Changed { get; set; }
-
     private readonly string _id = Guid.NewGuid().ToString("N");
-
-    [CascadingParameter] private RouterDisplayNames Names { get; set; } = RouterDisplayNames.Empty;
-
-    private string ExitName(RouterExit exit)
-    {
-        return Names.Exit(exit);
-    }
-
-    private string GroupName(RouterGroup group)
-    {
-        return Names.Group(group, Exits);
-    }
-
     private async Task RouteKindChanged()
     {
         Route.TargetId = null;
-        if (Route.Kind is RouterRouteKind.Local or RouterRouteKind.Block)
-        {
-            Route.FailureAction = RouterFailureAction.Block;
-            Route.BackupGroupId = null;
-        }
-
-        await Changed.InvokeAsync();
-    }
-
-    private async Task FailureActionChanged()
-    {
-        if (Route.FailureAction != RouterFailureAction.BackupGroup)
-            Route.BackupGroupId = null;
+        Route.TargetSelector = null;
         await Changed.InvokeAsync();
     }
 
     private Task NotifyChanged()
     {
         return Changed.InvokeAsync();
+    }
+
+    private static string PolicyName(RouterPolicy policy)
+    {
+        return string.IsNullOrWhiteSpace(policy.Name) ? "Unnamed policy" : policy.Name;
     }
 
 }

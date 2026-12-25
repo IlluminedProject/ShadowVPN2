@@ -4,7 +4,7 @@
         <div>
             <h2 class="h4 mb-1">Exits</h2>
             <p class="text-body-secondary mb-0">Local direct, remote node, Local WARP pool, and external proxy egress
-                targets.</p>
+                targets. Tag exits to use them in policies.</p>
         </div>
         <AuthorizeView Policy="Settings.Manage" Context="exitActionsAuth">
             <div class="d-flex flex-wrap gap-2">
@@ -13,6 +13,28 @@
             </div>
         </AuthorizeView>
     </div>
+
+    <section class="mt-4" aria-labelledby="router-node-tags-title">
+        <h3 class="h5" id="router-node-tags-title">Cluster node tags</h3>
+        <p class="text-body-secondary">System node exits inherit these labels for policy tiers.</p>
+        <div class="row g-3">
+            @foreach (var node in Nodes)
+            {
+                var tags = NodeTagsFor(node.NodeId);
+                <div class="col-md-6 field" @key="node.NodeId">
+                    <label class="form-label" for="@NodeTagId(node.NodeId)">@node.Name</label>
+                    <AuthorizeView Policy="Settings.Manage">
+                        <Authorized><input id="@NodeTagId(node.NodeId)" class="form-control"
+                                           value="@string.Join(", ", tags.Tags)"
+                                           @onchange="args => SetNodeTags(tags, args.Value?.ToString())"
+                                           placeholder="e.g. eu, gaming"/></Authorized>
+                        <NotAuthorized><span class="form-control-plaintext">@string.Join(", ", tags.Tags)</span>
+                        </NotAuthorized>
+                    </AuthorizeView>
+                </div>
+            }
+        </div>
+    </section>
 
     <div class="table-responsive router-entity-table">
         <table class="table align-middle">
@@ -25,7 +47,15 @@
                     <td>@ExitKind(exit.Target)</td>
                     <td>@ExitSummary(exit)</td>
                     <td>@ExitUsage(exit)</td>
-                    <td><button class="btn btn-sm btn-outline-primary" type="button" @onclick="() => _editing = exit">Edit</button></td>
+                    <td>
+                        <AuthorizeView Policy="Settings.Manage">
+                            <Authorized>
+                                <button class="btn btn-sm btn-outline-primary" type="button"
+                                        @onclick="() => _editing = exit">Edit
+                                </button>
+                            </Authorized>
+                        </AuthorizeView>
+                    </td>
                 </tr>
             }
             </tbody>
@@ -33,13 +63,19 @@
     </div>
 </section>
 
+<AuthorizeView Policy="Settings.Manage">
+    <Authorized>
 @if (_importing)
 {
     <RouterDrawer Title="Import proxies" OnClose="CloseImport">
         <ExternalProxyImport RouterApi="RouterApi" Multiple="true" Imported="AddImportedAsync" Finished="CloseImport"/>
     </RouterDrawer>
 }
+    </Authorized>
+</AuthorizeView>
 
+<AuthorizeView Policy="Settings.Manage">
+    <Authorized>
 @if (_editing is not null)
 {
     <RouterDrawer @key="_editing.Id" Title="@Names.Exit(_editing)" OnClose="Close" DeleteText="Delete"
@@ -52,29 +88,15 @@
             <div class="col-md-6 field">
                 <label class="form-label" for="exit-kind">Type</label>
                 <select id="exit-kind" class="form-select"
-                        value="@(_editing.Target switch { LocalDirectExitTarget => "local", LocalWarpExitTarget => "warp", ExternalProxyExitTarget => "external", _ => "node" })"
+                        value="@(_editing.Target switch { LocalDirectExitTarget => "local", LocalWarpExitTarget => "warp", ExternalProxyExitTarget => "external", _ => "local" })"
                             @onchange="ChangeKind">
-                        <option value="node">Node exit</option>
                         <option value="local">Local direct</option>
                         <option value="warp">Local WARP pool</option>
                     <option value="external">External proxy</option>
                     </select>
             </div>
 
-            @if (_editing.Target is NodeExitTarget target)
-            {
-                <div class="col-12 field">
-                    <label class="form-label" for="exit-node">Node</label>
-                    <InputSelect id="exit-node" class="form-select" @bind-Value="target.NodeId" @bind-Value:after="Notify">
-                        <option value="@Guid.Empty">Select node</option>
-                        @foreach (var node in Nodes)
-                        {
-                            <option value="@node.NodeId">@node.Name</option>
-                        }
-                    </InputSelect>
-                </div>
-            }
-            else if (_editing.Target is LocalWarpExitTarget warp)
+            @if (_editing.Target is LocalWarpExitTarget warp)
             {
                 <div class="col-12">
                     <LocalWarpExitEditor Target="warp" Nodes="Nodes" RouterApi="RouterApi"
@@ -89,7 +111,18 @@
                                              Changed="Notify"/>
                 </div>
             }
-            else if (_editing.Target is LocalDirectExitTarget direct)
+            <div class="col-12 field">
+                <label class="form-label" for="exit-tags">Tags</label>
+                <input id="exit-tags" class="form-control" value="@string.Join(", ", _editing.Tags)"
+                       @onchange="SetExitTags" placeholder="e.g. eu, streaming"/>
+                <div class="form-text">Comma-separated labels used by policies.</div>
+            </div>
+            <div class="col-12 form-check form-switch">
+                <InputCheckbox id="exit-mesh-fallback" class="form-check-input" @bind-Value="_editing.AllowMeshFallback"
+                               @bind-Value:after="Notify"/>
+                <label class="form-check-label" for="exit-mesh-fallback">Allow mesh fallback</label>
+            </div>
+            @if (_editing.Target is LocalDirectExitTarget direct)
             {
                 <div class="col-md-6 field">
                     <label class="form-label" for="exit-ipv4">IPv4 bind address</label>
@@ -110,13 +143,19 @@
         </div>
     </RouterDrawer>
 }
+    </Authorized>
+</AuthorizeView>
 
+<AuthorizeView Policy="Settings.Manage">
+    <Authorized>
 @if (_pendingDelete is not null)
 {
     <ConfirmDialog Title="Delete router exit"
-                   Message="Delete this exit? Groups and routes that reference it must also be updated before saving."
+                   Message="Delete this exit? Policy tiers that reference its tags must be updated before saving."
                    ConfirmText="Delete exit" OnConfirm="Delete" OnCancel="() => _pendingDelete = null" />
 }
+    </Authorized>
+</AuthorizeView>
 
 @code {
     [Parameter, EditorRequired] public RouterSettingsDto Model { get; set; } = new();
@@ -124,6 +163,38 @@
     [Parameter][EditorRequired] public IRouterApplicationService RouterApi { get; set; } = default!;
     [Parameter] public IReadOnlySet<Guid> SavedExitIds { get; set; } = new HashSet<Guid>();
     [Parameter] public EventCallback Changed { get; set; }
+
+    private static string NodeTagId(Guid nodeId)
+    {
+        return $"node-tags-{nodeId:N}";
+    }
+
+    private RouterNodeTags NodeTagsFor(Guid nodeId)
+    {
+        var tags = Model.NodeTags.FirstOrDefault(item => item.NodeId == nodeId);
+        if (tags is not null) return tags;
+        tags = new RouterNodeTags { NodeId = nodeId };
+        Model.NodeTags.Add(tags);
+        return tags;
+    }
+
+    private void SetNodeTags(RouterNodeTags tags, string? value)
+    {
+        tags.Tags = ParseTags(value);
+        _ = Notify();
+    }
+
+    private void SetExitTags(ChangeEventArgs args)
+    {
+        if (_editing is null) return;
+        _editing.Tags = ParseTags(args.Value?.ToString());
+        _ = Notify();
+    }
+
+    private static List<string> ParseTags(string? value)
+    {
+        return (value ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
 
     private bool _importing;
     private RouterExit? _editing;
@@ -155,7 +226,7 @@
     private void Add()
     {
         _editing = new RouterExit {
-            Target = new NodeExitTarget()
+            Target = new LocalDirectExitTarget()
         };
         Model.Exits.Add(_editing);
         Notify();
@@ -169,7 +240,7 @@
                 "local" => new LocalDirectExitTarget(),
                 "warp" => LocalWarpExitTarget.CreateDefault(),
                 "external" => new ExternalProxyExitTarget(),
-                _ => new NodeExitTarget()
+                _ => new LocalDirectExitTarget()
         };
         Notify();
     }
@@ -179,7 +250,7 @@
             LocalDirectExitTarget => "Local direct",
             LocalWarpExitTarget => "Local WARP pool",
             ExternalProxyExitTarget => "External proxy",
-            _ => "Node exit"
+            _ => "Scoped exit"
     };
 
     private string ExitSummary(RouterExit exit) => exit.Target switch
@@ -187,7 +258,6 @@
             LocalDirectExitTarget => "Local bind",
             LocalWarpExitTarget target => WarpSummary(target),
             ExternalProxyExitTarget target => ExternalProxySummary(target),
-            NodeExitTarget node => NodeName(node.NodeId),
             _ => string.Empty
     };
 
@@ -218,19 +288,22 @@
         return $"{protocols} · {target.SelectionMode} · {target.PoolSize}+{target.ReserveSize} · {target.BalanceMode}" + (filters.Length == 0 ? "" : $" · {filters}");
     }
 
-    private string NodeName(Guid id) => Nodes.FirstOrDefault(node => node.NodeId == id)?.Name ?? "No node selected";
-
     private int ExitUsage(RouterExit exit)
     {
-        var count = Model.Groups.Count(group => group.ExitIds.Contains(exit.Id));
-        count += Model.Rules.Count(rule => IsExitRoute(rule.Route, exit.Id));
-        if (IsExitRoute(Model.DefaultRoute, exit.Id)) count++;
-        count += Model.NodeDefaultRoutes.Count(item => IsExitRoute(item.Route, exit.Id));
+        var resolver = new RouterPolicyResolver(Model, Nodes.Select(node => node.NodeId));
+        var count = Model.Policies.Count(policy => policy.Tiers.Any(tier =>
+            resolver.ResolveTier(tier).Included.Any(atomic => atomic.Id == exit.Id)));
+        count += Model.Rules.Count(rule => RouteUsesExit(rule.Route, exit.Id, resolver));
+        count += RouteUsesExit(Model.DefaultRoute, exit.Id, resolver) ? 1 : 0;
+        count += Model.NodeDefaultRoutes.Count(item => RouteUsesExit(item.Route, exit.Id, resolver));
         return count;
     }
 
-    private static bool IsExitRoute(RouterRoute route, Guid id) =>
-        route.Kind == RouterRouteKind.Exit && route.TargetId == id;
+    private static bool RouteUsesExit(RouterRoute route, Guid exitId, RouterPolicyResolver resolver)
+    {
+        var policy = resolver.ResolveRoute(route);
+        return policy?.Tiers.Any(tier => resolver.ResolveTier(tier).Included.Any(atomic => atomic.Id == exitId)) == true;
+    }
 
     private void Close() => _editing = null;
     private Task Notify() => Changed.InvokeAsync();
@@ -238,12 +311,7 @@
     private void Delete()
     {
         if (_pendingDelete is null) return;
-        var id = _pendingDelete.Id;
         Model.Exits.Remove(_pendingDelete);
-        foreach (var group in Model.Groups) group.ExitIds.Remove(id);
-        foreach (var rule in Model.Rules) ClearExitReference(rule.Route, id);
-        ClearExitReference(Model.DefaultRoute, id);
-        foreach (var item in Model.NodeDefaultRoutes) ClearExitReference(item.Route, id);
         _pendingDelete = null;
         _editing = null;
         Notify();
@@ -251,6 +319,5 @@
 
     private static void ClearExitReference(RouterRoute route, Guid id)
     {
-        if (route.Kind == RouterRouteKind.Exit && route.TargetId == id) route.TargetId = null;
     }
 }

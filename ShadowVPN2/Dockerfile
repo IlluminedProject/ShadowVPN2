@@ -20,16 +20,18 @@ RUN rm -f /out/ravendb/libzstd.win.* /out/ravendb/libzstd.mac.* /out/ravendb/lib
     /out/ravendb/alpine-librdkafka.so /out/ravendb/centos8-librdkafka.so
 
 FROM golang:1.26.8-bookworm AS singbox-build
-ARG SINGBOX_LX_REVISION=43ffdc8c1a8b8754deda88e95f024bc5bdc44b44
+ARG SINGBOX_LX_REVISION=e50301a219264152422fc082156a06ff2a1655b7
 WORKDIR /src/sing-box-lx
 RUN git init . \
     && git remote add origin https://github.com/IlluminedProject/sing-box-lx.git \
     && git fetch --depth=1 origin "$SINGBOX_LX_REVISION" \
     && git checkout --detach FETCH_HEAD \
     && git submodule update --init --depth=1
+# Keep the upstream lx tag set; require the features used by the router runtime API.
 RUN --mount=type=cache,id=shadowvpn2-singbox-mod,target=/go/pkg/mod \
     --mount=type=cache,id=shadowvpn2-singbox-build,target=/root/.cache/go-build \
-    CGO_ENABLED=0 make -f Makefile.lx lx-build LX_OUTPUT=/out/sing-box \
+    make -s -f Makefile.lx lx-print-tags | tr ',' '\n' | grep -Fx with_lx_failover \
+    && CGO_ENABLED=0 make -f Makefile.lx lx-build LX_OUTPUT=/out/sing-box \
     && cp "$(go list -m -f '{{.Dir}}' github.com/sagernet/cronet-go/lib/linux_amd64)/libcronet.so" /out/libcronet.so
 
 FROM golang:1.26.8-bookworm AS warpscout-build

@@ -60,6 +60,7 @@ public static class ApplicationServices {
         builder.Services.AddRavenMigration<AwgHeaderNullabilityMigration>();
         builder.Services.AddRavenMigration<ClusterUpdateDocumentMigration>();
         builder.Services.AddRavenMigration<ManagedCertificateMigration>();
+        builder.Services.AddRavenMigration<RouterPolicyMigration>();
         builder.SetupAuthentication();
         builder.SetupIdentity();
         builder.SetupAuthorization();

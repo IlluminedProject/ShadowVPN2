@@ -1,0 +1,203 @@
+.router-policy-drawer {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+    min-width: 0;
+}
+
+.router-policy-drawer__section {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+    min-width: 0;
+}
+
+.router-policy-drawer__section h3 {
+    margin: 0;
+}
+
+.router-policy-tiers {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+}
+
+.router-policy-tier {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    min-width: 0;
+    overflow: visible;
+}
+
+.router-policy-tier__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+}
+
+.router-policy-tier__handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    min-height: 2.5rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: .375rem;
+    background: var(--bs-tertiary-bg);
+    color: var(--bs-body-color);
+    cursor: grab;
+    touch-action: none;
+}
+
+.router-policy-tier__handle:focus-visible, .router-policy-tier__remove:focus-visible, .router-policy-suggestions button:focus-visible, .router-policy-chip button:focus-visible {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.router-policy-tier__handle:active {
+    cursor: grabbing;
+}
+
+.router-policy-tier__remove {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+    padding: 0;
+    font-size: 1.25rem;
+    line-height: 1;
+}
+
+.router-policy-tier--dragging {
+    opacity: .65;
+}
+
+.router-policy-tier--drop-target {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
+}
+
+.router-policy-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .5rem;
+    min-width: 0;
+    margin-bottom: .5rem;
+}
+
+.router-policy-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    max-width: 100%;
+    white-space: normal;
+}
+
+.router-policy-chip > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.router-policy-chip button {
+    flex: 0 0 auto;
+    border: 0;
+    padding: 0 .1rem;
+    background: transparent;
+    color: inherit;
+    font-size: 1rem;
+    line-height: 1;
+}
+
+.router-policy-autocomplete {
+    position: relative;
+    min-width: 0;
+}
+
+.router-policy-suggestions {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + .25rem);
+    z-index: 30;
+    max-height: 16rem;
+    overflow-y: auto;
+    padding: .25rem;
+    border: 1px solid var(--bs-border-color);
+    border-radius: var(--bs-border-radius);
+    background: var(--bs-body-bg);
+    box-shadow: var(--bs-box-shadow);
+}
+
+.router-policy-suggestions__group {
+    padding: .375rem .5rem .2rem;
+    color: var(--bs-secondary-color);
+    font-size: .72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+}
+
+.router-policy-suggestions button {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .375rem .5rem;
+    border: 0;
+    border-radius: var(--bs-border-radius-sm);
+    background: transparent;
+    color: var(--bs-body-color);
+    text-align: start;
+}
+
+.router-policy-suggestions button:hover {
+    background: var(--bs-tertiary-bg);
+}
+
+.router-policy-suggestions button[aria-selected="true"] {
+    background: var(--bs-primary-bg-subtle);
+}
+
+.router-policy-suggestions button span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.router-policy-suggestions button small {
+    flex: 0 0 auto;
+    color: var(--bs-secondary-color);
+}
+
+.router-policy-health {
+    border: 1px solid var(--bs-border-color);
+    border-radius: .5rem;
+}
+
+.router-policy-health > summary {
+    padding: .75rem;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.router-policy-health[open] > summary {
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.router-policy-health .row {
+    margin: 0;
+}
+
+.router-policy-preview {
+    margin-top: .5rem;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 575.98px) {
+    .router-policy-preview > div {
+        align-items: flex-start !important;
+        flex-direction: column;
+    }
+}

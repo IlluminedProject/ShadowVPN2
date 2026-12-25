@@ -1,0 +1,143 @@
+<section aria-label="Router policies">
+    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between mb-3">
+        <div>
+            <h2 class="h4 mb-1">Policies</h2>
+            <p class="text-body-secondary mb-0">Choose tagged exits in ordered tiers, with health checks and mesh-aware
+                fallback.</p>
+        </div>
+        <AuthorizeView Policy="Settings.Manage" Context="policyActionsAuth">
+            <button class="btn btn-outline-primary" type="button" @onclick="Add">Add policy</button>
+        </AuthorizeView>
+    </div>
+    <div class="table-responsive router-entity-table">
+        <table class="table align-middle">
+            <thead>
+            <tr>
+                <th scope="col">Policy</th>
+                <th scope="col">Tiers</th>
+                <th scope="col">Fallback</th>
+                <th scope="col">Usage</th>
+                <th scope="col"><span class="visually-hidden">Actions</span></th>
+            </tr>
+            </thead>
+            <tbody>
+            @foreach (var policy in Model.Policies)
+            {
+                <tr @key="policy.Id">
+                    <th scope="row">@PolicyName(policy)</th>
+                    <td>@policy.Tiers.Count @TierSummary(policy)</td>
+                    <td>@policy.Fallback</td>
+                    <td>@PolicyUsage(policy)</td>
+                    <td>
+                        @if (InvalidPolicies.TryGetValue(policy.Id, out var errors))
+                        {
+                            <ul class="router-policy-errors text-danger mb-1" role="alert">
+                                @foreach (var error in errors)
+                                {
+                                    <li>@error</li>
+                                }
+                            </ul>
+                        }
+                        <AuthorizeView Policy="Settings.Manage">
+                            <Authorized>
+                                <button class="btn btn-sm btn-outline-primary" type="button"
+                                        @onclick="() => _editing = policy">Edit
+                                </button>
+                            </Authorized>
+                        </AuthorizeView>
+                    </td>
+                </tr>
+            }
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<AuthorizeView Policy="Settings.Manage">
+    <Authorized>
+        @if (_editing is not null)
+        {
+            <RouterPolicyDrawer @key="_editing.Id" Policy="_editing" Policies="Model.Policies" Nodes="Nodes"
+                                Exits="Model.Exits" NodeTags="Model.NodeTags"
+                                Changed="NotifyChanged" DeleteRequested="RequestDelete" Closed="Close"/>
+        }
+    </Authorized>
+</AuthorizeView>
+@if (_pendingDelete is not null)
+{
+    <ConfirmDialog Title="Delete router policy"
+                   Message="Delete this policy? Routes that reference it must also be updated before saving."
+                   ConfirmText="Delete policy" OnConfirm="Delete" OnCancel="() => _pendingDelete = null"/>
+}
+
+@code {
+    [Parameter][EditorRequired] public RouterSettingsDto Model { get; set; } = new();
+    [Parameter][EditorRequired] public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<Guid, List<string>> InvalidPolicies { get; set; } = new Dictionary<Guid, List<string>>();
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private RouterPolicy? _editing;
+    private RouterPolicy? _pendingDelete;
+
+    private string PolicyName(RouterPolicy policy)
+    {
+        return string.IsNullOrWhiteSpace(policy.Name) ? "Unnamed policy" : policy.Name;
+    }
+
+    private static string TierSummary(RouterPolicy policy)
+    {
+        return policy.Tiers.Count == 0 ? string.Empty : $"({string.Join(" → ", policy.Tiers.Select(tier => tier.Mode.ToString()))})";
+    }
+
+    private int PolicyUsage(RouterPolicy policy)
+    {
+        return Model.Rules.Count(rule => rule.Route.Kind == RouterRouteKind.Policy && rule.Route.TargetId == policy.Id) +
+               (Model.DefaultRoute.Kind == RouterRouteKind.Policy && Model.DefaultRoute.TargetId == policy.Id ? 1 : 0) +
+               Model.NodeDefaultRoutes.Count(item => item.Route.Kind == RouterRouteKind.Policy && item.Route.TargetId == policy.Id);
+    }
+
+    private void Add()
+    {
+        _editing = new RouterPolicy { Name = $"Policy {Model.Policies.Count + 1}" };
+        Model.Policies.Add(_editing);
+        _ = NotifyChanged();
+    }
+
+    private void RequestDelete()
+    {
+        _pendingDelete = _editing;
+    }
+
+    private void Close()
+    {
+        _editing = null;
+    }
+
+    private Task NotifyChanged()
+    {
+        return Changed.InvokeAsync();
+    }
+
+    private void Delete()
+    {
+        if (_pendingDelete is null) return;
+        var id = _pendingDelete.Id;
+        Model.Policies.Remove(_pendingDelete);
+        ClearReference(Model.DefaultRoute, id);
+        foreach (var rule in Model.Rules) ClearReference(rule.Route, id);
+        foreach (var item in Model.NodeDefaultRoutes) ClearReference(item.Route, id);
+        _pendingDelete = null;
+        _editing = null;
+        _ = NotifyChanged();
+    }
+
+    private static void ClearReference(RouterRoute route, Guid id)
+    {
+        if (route.Kind == RouterRouteKind.Policy && route.TargetId == id)
+        {
+            route.Kind = RouterRouteKind.Local;
+            route.TargetId = null;
+        }
+    }
+
+}

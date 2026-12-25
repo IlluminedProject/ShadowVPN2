@@ -8,7 +8,9 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using ShadowVPN2.Contracts.Application;
@@ -33,14 +35,17 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
 
     public static async Task<RouterPageRenderer> OpenAsync(RouterSettingsResponse settings,
         RouterRuleSetIndexResponse? index = null, bool failIndexLoad = false,
-        bool viewSecrets = false) {
+        bool viewSecrets = false, IReadOnlyList<NodeResponse>? nodes = null) {
         var service = DispatchProxy.Create<IRouterApplicationService, RouterApi>();
         var api = (RouterApi)service;
         api.Settings = settings;
         api.Index = failIndexLoad ? null : index ?? new RouterRuleSetIndexResponse();
+        api.Nodes = nodes ?? [];
         var provider = new ServiceCollection().AddLogging()
             .AddSingleton<IErrorBoundaryLogger, TestErrorLogger>()
+            .AddSingleton<IWebHostEnvironment>(new TestEnvironment())
             .AddAuthorizationCore(options => {
+                options.AddPolicy("Settings.View", policy => policy.RequireAuthenticatedUser());
                 options.AddPolicy("Settings.Manage", policy => policy.RequireAuthenticatedUser());
                 options.AddPolicy("Settings.ViewSecrets", policy => policy.RequireAssertion(_ => viewSecrets));
             })
@@ -52,8 +57,16 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
         var renderer = new RouterPageRenderer(provider, api.Saves);
         try {
             await renderer.Dispatcher.InvokeAsync(() => {
-                renderer._root = renderer.AssignRootComponentId(renderer.InstantiateComponent(typeof(AdminRouter)));
-                return renderer.RenderRootComponentAsync(renderer._root, ParameterView.Empty);
+                renderer._root =
+                    renderer.AssignRootComponentId(renderer.InstantiateComponent(typeof(CascadingAuthenticationState)));
+                var content = (RenderFragment)(builder => {
+                    builder.OpenComponent<AdminRouter>(0);
+                    builder.CloseComponent();
+                });
+                var parameters = ParameterView.FromDictionary(new Dictionary<string, object?> {
+                    [nameof(CascadingAuthenticationState.ChildContent)] = content
+                });
+                return renderer.RenderRootComponentAsync(renderer._root, parameters);
             });
             return renderer;
         }
@@ -75,6 +88,12 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
                 button.Element("span")?.Value == name), "onclick", new MouseEventArgs());
     }
 
+    public Task DispatchFocusAsync(string id) {
+        return DispatchAsync(
+            tree => Assert.Single(tree.Descendants(), element => (string?)element.Attribute("id") == id),
+            "onfocus", new FocusEventArgs());
+    }
+
     public Task InputAsync(string id, string value) {
         return EditFieldAsync(id, value, "oninput");
     }
@@ -91,12 +110,26 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
         return DispatchAsync(tree => Assert.Single(tree.Descendants("form")), "onsubmit", EventArgs.Empty);
     }
 
+    public Task ReorderPolicyTierAsync(Guid id, int index) {
+        return Dispatcher.InvokeAsync(() => {
+            var browser = (TestBrowser)services.GetRequiredService<IJSRuntime>();
+            return (browser.PolicyDrawer ?? throw new InvalidOperationException("Policy tier reorder is unavailable."))
+                .ReorderTierAsync(id.ToString(), index);
+        });
+    }
+
     public Task ReorderSourceAsync(Guid id, int index) {
         return Dispatcher.InvokeAsync(() => {
             var browser = (TestBrowser)services.GetRequiredService<IJSRuntime>();
             return (browser.RuleSets ?? throw new InvalidOperationException("Rule-set reorder is unavailable."))
                 .ReorderAsync(id.ToString(), index);
         });
+    }
+
+    public Task PressKeyAsync(string id, string key) {
+        return DispatchAsync(
+            tree => Assert.Single(tree.Descendants(), element => (string?)element.Attribute("id") == id),
+            "onkeydown", new KeyboardEventArgs { Key = key });
     }
 
     public Task ProtocolKeyAsync(string key) {
@@ -201,6 +234,20 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
 
     private sealed record DomEvent(string Name, ulong Id);
 
+    private sealed class TestEnvironment : IWebHostEnvironment {
+        public string ApplicationName { get; set; } = "Router tests";
+        public string EnvironmentName { get; set; } = "Development";
+        public string WebRootPath { get; set; } = string.Empty;
+
+        public IFileProvider WebRootFileProvider { get; set; } =
+            new NullFileProvider();
+
+        public string ContentRootPath { get; set; } = string.Empty;
+
+        public IFileProvider ContentRootFileProvider { get; set; } =
+            new NullFileProvider();
+    }
+
     private sealed class TestErrorLogger : IErrorBoundaryLogger {
         public ValueTask LogErrorAsync(Exception exception) {
             return ValueTask.FromException(exception);
@@ -217,6 +264,7 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
         public RouterDrawer? Drawer { get; private set; }
         public RouterRuleSetsTab? RuleSets { get; private set; }
         public RouterProtocolPicker? ProtocolPicker { get; private set; }
+        public RouterPolicyDrawer? PolicyDrawer { get; private set; }
 
         public ValueTask DisposeAsync() {
             return ValueTask.CompletedTask;
@@ -235,6 +283,8 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
                 RuleSets = sources.Value;
             if (identifier == "attach" && args is [_, _, _, DotNetObjectReference<RouterProtocolPicker> picker])
                 ProtocolPicker = picker.Value;
+            if (identifier == "attach" && args is [_, DotNetObjectReference<RouterPolicyDrawer> policy, ..])
+                PolicyDrawer = policy.Value;
             return ValueTask.FromResult(default(TValue)!);
         }
     }
@@ -242,13 +292,14 @@ internal sealed class RouterPageRenderer(ServiceProvider services, List<RouterSe
     public class RouterApi : DispatchProxy {
         public RouterSettingsResponse Settings { get; set; } = default!;
         public RouterRuleSetIndexResponse? Index { get; set; }
+        public IReadOnlyList<NodeResponse> Nodes { get; set; } = [];
         public List<RouterSettingsDto> Saves { get; } = [];
         public List<RouterRuleSetRefreshRequest> Refreshes { get; } = [];
 
         protected override object Invoke(MethodInfo? targetMethod, object?[]? args) {
             return targetMethod?.Name switch {
                 nameof(IRouterApplicationService.GetSettingsAsync) => Task.FromResult(Settings),
-                nameof(IRouterApplicationService.GetNodesAsync) => Task.FromResult<IReadOnlyList<NodeResponse>>([]),
+                nameof(IRouterApplicationService.GetNodesAsync) => Task.FromResult(Nodes),
                 nameof(IRouterApplicationService.ParseExternalProxiesAsync) =>
                     Task.FromResult<IReadOnlyList<ExternalProxyCandidateResponse>>([
                         new ExternalProxyCandidateResponse("Replacement", "socks", "replacement.example:1080",

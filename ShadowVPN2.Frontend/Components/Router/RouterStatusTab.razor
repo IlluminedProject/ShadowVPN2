@@ -33,7 +33,7 @@
             status…
         </div>
     }
-    else if (!string.IsNullOrEmpty(_error))
+    else if (!string.IsNullOrEmpty(_error) && _status is null)
     {
         <div class="alert alert-danger" role="alert">@_error</div>
     }
@@ -43,6 +43,10 @@
     }
     else
     {
+        @if (!string.IsNullOrEmpty(_error))
+        {
+            <div class="alert alert-danger" role="alert">@_error</div>
+        }
         <div class="d-flex align-items-center gap-2 mb-3">
             @if (_loading)
             {
@@ -112,10 +116,85 @@
                     <tbody>
                     @foreach (var item in _status.Routes)
                     {
-                        <tr @key="item.RuleId">
-                            <td>@(item.RuleId.HasValue ? RuleName(item.RuleId.Value) : DefaultRouteName())</td>
-                            <td><code>@item.SelectedOutbound</code></td>
-                            <td>@(item.FallbackActive ? "Active" : "No")</td>
+                        <tr @key="(item.RuleId, item.PolicyId)">
+                            <td>@(item.RuleId.HasValue ? RuleName(item.RuleId.Value) : item.PolicyId.HasValue ? PolicyName(item.PolicyId.Value) : DefaultRouteName())</td>
+                            <td>
+                                @if (!string.IsNullOrWhiteSpace(item.SelectedOutboundName))
+                                {
+                                    <span>@item.SelectedOutboundName</span>
+                                    @if (!string.IsNullOrWhiteSpace(item.ViaNodeName))
+                                    {
+                                        <span class="text-body-secondary"> via @item.ViaNodeName</span>
+                                    }
+
+                                    <code class="ms-1">@item.SelectedOutbound</code>
+                                }
+                                else
+                                {
+                                    <code>@item.SelectedOutbound</code>
+                                }
+                            </td>
+                            <td>
+                                @if (item.FallbackActive)
+                                {
+                                    <span class="badge text-bg-warning">Active</span>
+                                }
+                                else
+                                {
+                                    <span>No</span>
+                                }
+                                @if (item.Tiers.Count > 0)
+                                {
+                                    <details class="mt-2">
+                                        <summary>Details</summary>
+                                        <div class="small text-body-secondary mt-1">
+                                            @if (item.ActiveTier.HasValue)
+                                            {
+                                                <span>Tier @item.ActiveTier</span>
+                                            }
+                                            @if (item.LastSwitchAt.HasValue)
+                                            {
+                                                <span
+                                                    class="ms-2">Switched @item.LastSwitchAt.Value.ToLocalTime().ToString("T")</span>
+                                            }
+                                        </div>
+                                        @foreach (var tier in item.Tiers.Select((value, index) => (value, index)))
+                                        {
+                                            <div class="mt-2">
+                                                <strong>Tier @(tier.value.Index + 1)</strong> @tier.value.Mode</div>
+                                            <ul class="list-unstyled mb-0">
+                                                @foreach (var candidate in tier.value.Candidates)
+                                                {
+                                                    <li>
+                                                        <span class="badge text-bg-secondary">@candidate.Status</span>
+                                                        <span>@candidate.Name</span>
+                                                        @if (!string.IsNullOrWhiteSpace(candidate.ViaNodeName))
+                                                        {
+                                                            <span
+                                                                class="text-body-secondary">via @candidate.ViaNodeName</span>
+                                                        }
+                                                        @if (candidate.DelayMilliseconds.HasValue)
+                                                        {
+                                                            <span>@candidate.DelayMilliseconds ms</span>
+                                                        }
+                                                        @if (candidate.LastCheckAt.HasValue)
+                                                        {
+                                                            <span
+                                                                class="text-body-secondary">checked @candidate.LastCheckAt.Value.ToLocalTime().ToString("T")</span>
+                                                        }
+                                                        <span
+                                                            class="text-body-secondary">fails @candidate.ConsecutiveFails / successes @candidate.ConsecutiveSuccesses</span>
+                                                        @if (!string.IsNullOrWhiteSpace(candidate.LastError))
+                                                        {
+                                                            <span class="text-danger">@candidate.LastError</span>
+                                                        }
+                                                    </li>
+                                                }
+                                            </ul>
+                                        }
+                                    </details>
+                                }
+                            </td>
                         </tr>
                     }
                     </tbody>
@@ -203,6 +282,7 @@
         }
         catch (ApplicationServiceException)
         {
+            _updatedAt = null;
             _error = "Could not load router runtime status.";
         }
         finally
@@ -225,6 +305,13 @@
         return Model.Rules.FirstOrDefault(rule => rule.Id == ruleId) is { } rule
             ? RouterDisplayNames.Rule(rule)
             : ruleId.ToString();
+    }
+
+    private string PolicyName(Guid policyId)
+    {
+        return Model.Policies.FirstOrDefault(policy => policy.Id == policyId) is { } policy
+            ? policy.Name
+            : policyId.ToString();
     }
 
     private string DefaultRouteName()

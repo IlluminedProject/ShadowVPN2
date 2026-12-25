@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Xml.Linq;
+using ShadowVPN2.Contracts.Nodes;
 using ShadowVPN2.Contracts.Routing;
 using Xunit;
 
@@ -53,33 +54,152 @@ public sealed class RouterDrawerTests {
     }
 
     [Fact]
-    public async Task Unnamed_proxy_exit_uses_the_same_label_in_routes_exits_and_group_members() {
+    public async Task Unnamed_proxy_exit_uses_a_consistent_name_in_the_exits_list() {
         var exit = new RouterExit {
             Name = " ",
             Target = new ExternalProxyExitTarget
                 { Protocol = "socks", Endpoint = "proxy.example:1080", HasSecret = true }
         };
-        var group = new RouterGroup { ExitIds = [exit.Id] };
-        var rule = new RouterRule {
-            TargetsText = "# comment\nfull:example.com",
-            Route = new RouterRoute { Kind = RouterRouteKind.Exit, TargetId = exit.Id }
-        };
-        await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse {
-            Rules = [rule], Exits = [exit], Groups = [group]
-        });
+        await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse { Exits = [exit] });
 
         const string label = "proxy.example:1080 (socks)";
-        Assert.Contains(label, (await page.ReadAsync()).Value);
-        await page.ClickAsync("full:example.com");
-        var drawer = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
-        Assert.Contains(drawer.Descendants("option"), option => option.Value == label);
-        Assert.Contains($"→ {label}", drawer.Value);
-        await page.ClickAsync("Done");
-
         await page.ClickAsync("Exits");
         Assert.Contains((await page.ReadAsync()).Descendants("th"), cell => cell.Value == label);
-        await page.ClickAsync("Groups");
-        Assert.Contains((await page.ReadAsync()).Descendants("th"), cell => cell.Value == $"Group ({label})");
+    }
+
+    [Fact]
+    public async Task Policy_tiers_reorder_through_callback_and_mark_editor_dirty() {
+        var first = new RouterPolicyTier { Include = ["type:node"] };
+        var second = new RouterPolicyTier { Include = ["type:proxy"] };
+        var policy = new RouterPolicy { Name = "Order", Tiers = [first, second] };
+        await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse { Policies = [policy] });
+        await page.ClickAsync("Policies",
+            tree => tree.Descendants("nav").Single(nav => nav.Attribute("aria-label")?.Value == "Router sections"));
+        await page.ClickAsync("Edit",
+            tree => tree.Descendants("tr").Single(row => row.Value.Contains("Order", StringComparison.Ordinal)));
+        var view = await page.ReadAsync();
+        Assert.DoesNotContain(view.Descendants("button"), button => button.Value.Trim() is "Up" or "Down");
+        var tierIds = view.Descendants("fieldset").Where(field => field.Attribute("data-reorder-id") is not null)
+            .Select(field => Guid.Parse(field.Attribute("data-reorder-id")!.Value)).ToArray();
+        await page.ReorderPolicyTierAsync(tierIds[1], 0);
+        Assert.Equal([second, first], policy.Tiers);
+        Assert.Contains("Unsaved changes", (await page.ReadAsync()).Value);
+    }
+
+    [Fact]
+    public async Task Policy_autocomplete_hides_canonical_duplicate_and_deduplicates_preview() {
+        var nodeId = Guid.NewGuid();
+        var exitId = Guid.NewGuid();
+        var exit = new RouterExit {
+            Id = exitId, Name = "Proxy East", Target = new ExternalProxyExitTarget {
+                Protocol = "vless", OutboundJson = "{\"type\":\"socks\"}", NodeScope = RouterRuleNodeScope.Include,
+                NodeIds = [nodeId]
+            }
+        };
+        var policy = new RouterPolicy {
+            Name = "Duplicates", Tiers = [new RouterPolicyTier { Include = [$"exit:{exitId:N}", $"EXIT:{exitId:D}"] }]
+        };
+        var node = new NodeResponse { Id = "node", NodeId = nodeId, Name = "primary-node", SiteOnly = false };
+        await using var page =
+            await RouterPageRenderer.OpenAsync(new RouterSettingsResponse { Policies = [policy], Exits = [exit] },
+                nodes: [node]);
+        await page.ClickAsync("Policies",
+            tree => tree.Descendants("nav").Single(nav => nav.Attribute("aria-label")?.Value == "Router sections"));
+        await page.ClickAsync("Edit",
+            tree => tree.Descendants("tr").Single(row => row.Value.Contains("Duplicates", StringComparison.Ordinal)));
+        var view = await page.ReadAsync();
+        Assert.Equal(1, view.Value.Split("Tier 1 (Local): Proxy East").Length - 1);
+        var include = view.Descendants("input").Single(input =>
+            input.Attribute("id")?.Value.EndsWith("-include", StringComparison.Ordinal) == true);
+        await page.DispatchFocusAsync(include.Attribute("id")!.Value);
+        view = await page.ReadAsync();
+        var list = Assert.Single(view.Descendants("div"), item => item.Attribute("role")?.Value == "listbox");
+        Assert.All(list.Descendants("button"), item => Assert.Equal("option", item.Attribute("role")?.Value));
+        Assert.DoesNotContain(list.Descendants("button"),
+            item => item.Value.Contains("Proxy East", StringComparison.Ordinal));
+        Assert.DoesNotContain(list.Descendants("button"),
+            item => item.Value.Contains("Exit ·", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Policy_drawer_adds_and_removes_stable_reference_chips_and_refreshes_preview() {
+        var nodeId = Guid.NewGuid();
+        var exit = new RouterExit {
+            Id = Guid.NewGuid(), Name = "Proxy East", Tags = ["kz"], Target = new ExternalProxyExitTarget {
+                Protocol = "vless", OutboundJson = "{\"type\":\"socks\"}", NodeScope = RouterRuleNodeScope.Include,
+                NodeIds = [nodeId]
+            }
+        };
+        var referenced = new RouterPolicy
+            { Id = Guid.NewGuid(), Name = "East routes", Tiers = [new RouterPolicyTier { Include = ["#kz"] }] };
+        var edited = new RouterPolicy
+            { Id = Guid.NewGuid(), Name = "Preview", Tiers = [new RouterPolicyTier { Include = ["#kz"] }] };
+        var node = new NodeResponse {
+            Id = "node", NodeId = nodeId, Name = "Node East", SiteOnly = false
+        };
+        await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse {
+            Policies = [edited, referenced], Exits = [exit]
+        }, nodes: [node]);
+
+        await page.ClickAsync("Policies",
+            tree => tree.Descendants("nav").Single(nav => nav.Attribute("aria-label")?.Value == "Router sections"));
+        await page.ClickAsync("Edit",
+            tree => tree.Descendants("tr").Single(row => row.Value.Contains("Preview", StringComparison.Ordinal)));
+        var view = await page.ReadAsync();
+        Assert.Contains("Node East", view.Value);
+        Assert.Contains("#kz", view.Value);
+        Assert.Contains("Live preview", view.Value);
+        Assert.Contains("Tier 1 (Local): Proxy East", view.Value);
+        var includeId = view.Descendants("input").Single(input =>
+                ((string?)input.Attribute("id"))?.EndsWith("-include", StringComparison.Ordinal) == true)
+            .Attribute("id")!
+            .Value;
+        Assert.DoesNotContain(view.Descendants("input"),
+            input => ((string?)input.Attribute("id"))?.EndsWith("-exclude", StringComparison.Ordinal) == true);
+        await page.InputAsync(includeId, $"@{referenced.Id:D}");
+        await page.PressKeyAsync(includeId, "Enter");
+        view = await page.ReadAsync();
+        Assert.Contains("@East routes", view.Value);
+        Assert.Contains("Tier 1 (Local)", view.Value);
+        Assert.Contains("Fallback:", view.Value);
+        await page.InputAsync(includeId, $"@{referenced.Id:D}");
+        await page.PressKeyAsync(includeId, "Enter");
+        Assert.Single((await page.ReadAsync()).Descendants("button"),
+            button => (string?)button.Attribute("aria-label") == "Remove include @East routes");
+        await page.InputAsync(includeId, $"exit:{exit.Id:D}");
+        await page.PressKeyAsync(includeId, "Enter");
+        await page.InputAsync(includeId, $"node:{nodeId:D}");
+        await page.PressKeyAsync(includeId, "Enter");
+        view = await page.ReadAsync();
+        Assert.Contains("Node · Node East", view.Value);
+        Assert.Contains("Local", view.Value);
+        Assert.Contains("Exit · Proxy East", view.Value);
+        await page.ClickAsync("Remove include @East routes");
+        Assert.DoesNotContain((await page.ReadAsync()).Descendants("button"),
+            button => (string?)button.Attribute("aria-label") == "Remove include @East routes");
+        await page.ClickAsync("+ Add exclusion");
+        view = await page.ReadAsync();
+        var excludeId = view.Descendants("input").Single(input =>
+                ((string?)input.Attribute("id"))?.EndsWith("-exclude", StringComparison.Ordinal) == true)
+            .Attribute("id")!
+            .Value;
+        Assert.Contains(view.Descendants("label"), label => label.Value == "Exclude");
+        Assert.Contains("Health & failover", view.Value);
+        Assert.DoesNotContain(view.Descendants("label"), label => label.Value == "Selection" || label.Value == "Mesh");
+        var probeInput = Assert.Single(view.Descendants("input"),
+            input => input.Attribute("id")?.Value.EndsWith("probe-url", StringComparison.Ordinal) == true);
+        Assert.NotNull(probeInput.Ancestors("details").FirstOrDefault());
+        await page.ClickAsync("Remove include Exit · Proxy East");
+        Assert.DoesNotContain((await page.ReadAsync()).Descendants("button"),
+            button => (string?)button.Attribute("aria-label") == "Remove include Exit · Proxy East");
+        await page.InputAsync(excludeId, $"node:{nodeId:D}");
+        await page.PressKeyAsync(excludeId, "Enter");
+        view = await page.ReadAsync();
+        Assert.Contains("Node · Node East", view.Value);
+        Assert.Contains("Excluded:", view.Value);
+        await page.ClickAsync("Remove exclude Node · Node East");
+        Assert.DoesNotContain((await page.ReadAsync()).Descendants("button"), button =>
+            (string?)button.Attribute("aria-label") == "Remove exclude Node · Node East");
     }
 
     [Fact]
@@ -422,7 +542,6 @@ public sealed class RouterDrawerTests {
     [Fact]
     public async Task Rule_drawer_renders_formula_and_compiled_json_for_the_entire_inverted_match() {
         const string canonicalTag = "geo:Office";
-        var group = new RouterGroup { Name = "Office failover" };
         var source = new RouterRuleSetSource
             { Name = "Office", Kind = RouterRuleSetSourceKind.Inline, TagName = canonicalTag };
         var unavailable = new RouterRuleSetSource
@@ -448,7 +567,7 @@ public sealed class RouterDrawerTests {
             Artifacts = [new RouterRuleSetArtifact { SourceId = source.Id, Tag = canonicalTag }]
         };
         await using var page = await RouterPageRenderer.OpenAsync(new RouterSettingsResponse
-            { Rules = [rule], RuleSetSources = [source, unavailable], Groups = [group] }, index);
+            { Rules = [rule], RuleSetSources = [source, unavailable] }, index);
         await page.ClickAsync("Block office rule");
         var drawer = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
         const string formula = "NOT ((2 rule sets OR 1 targets) AND TCP AND ports 8000-8100 AND tls)";
@@ -479,12 +598,8 @@ public sealed class RouterDrawerTests {
             section => (string?)section.Attribute("aria-label") == "Rule route");
         var kindId = Assert.Single(route.Descendants("label"), label => label.Value == "Target").Attribute("for")!
             .Value;
-        await page.ChangeAsync(kindId, nameof(RouterRouteKind.Group));
-        var changedDrawer = Assert.Single((await page.ReadAsync()).Descendants("dialog"));
-        var groupId = Assert.Single(changedDrawer.Descendants("label"), label => label.Value == "Group")
-            .Attribute("for")!.Value;
-        await page.ChangeAsync(groupId, group.Id.ToString());
-        Assert.Contains((await page.ReadAsync()).Descendants("p"), p => p.Value == $"{formula} → Office failover");
+        await page.ChangeAsync(kindId, nameof(RouterRouteKind.Block));
+        Assert.Contains((await page.ReadAsync()).Descendants("p"), p => p.Value == $"{formula} → Block");
 
         await page.InputAsync($"rule-{rule.Id}-targets", "full:example.com\ngeo:unavailable");
         var literalPreview = Assert.Single((await page.ReadAsync()).Descendants("pre"));

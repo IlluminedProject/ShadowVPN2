@@ -68,8 +68,13 @@ public class SingBoxRuntimeClientTests : IDisposable {
                 var body = await reader.ReadToEndAsync();
                 requests.Add((context.Request.HttpMethod, context.Request.Url!.AbsolutePath,
                     context.Request.ContentType ?? string.Empty, body));
-                if (context.Request.Url.AbsolutePath.EndsWith("/users", StringComparison.Ordinal)) {
-                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(body));
+                if (context.Request.Url.AbsolutePath.EndsWith("/users", StringComparison.Ordinal) ||
+                    (context.Request.Url.AbsolutePath == "/runtime/outbounds/failover" &&
+                     context.Request.HttpMethod == "GET")) {
+                    var responseBody = context.Request.Url.AbsolutePath == "/runtime/outbounds/failover"
+                        ? "{\"failovers\":[]}"
+                        : body;
+                    await context.Response.OutputStream.WriteAsync(Encoding.UTF8.GetBytes(responseBody));
                 }
                 else
                     context.Response.StatusCode = responseStatus;
@@ -101,12 +106,12 @@ public class SingBoxRuntimeClientTests : IDisposable {
         await client.PutRuleSetAsync("source", RouterRuleSetFormat.Source,
             "{}"u8.ToArray());
         await client.DeleteRuleSetAsync(runtimeTag);
-        await client.PutSelectorsAsync([
-            new SelectorOutboundConfig {
-                Tag = "router-default", Outbounds = ["exit"], Default = "exit"
+        await client.PutFailoversAsync([
+            new FailoverOutboundConfig {
+                Tag = "router-default", Tiers = [new FailoverTierConfig { Outbounds = ["exit"] }]
             }
         ]);
-        await client.DeleteSelectorAsync("router-default");
+        await client.DeleteFailoverAsync("router-default");
         await client.PutRouteAsync(
             [new SingBoxRouteRule { Action = "route", RuleSet = [runtimeTag], Outbound = "router-local" }],
             "router-block");
@@ -120,9 +125,11 @@ public class SingBoxRuntimeClientTests : IDisposable {
                                                  StringComparison.Ordinal));
         Assert.Contains(requests,
             request => request.Method == "DELETE" && request.Path == $"/runtime/rule-sets/{runtimeTag}");
-        var selectors = Assert.Single(requests, request => request.Path == "/runtime/outbounds/selectors").Body;
-        Assert.Contains("\"selectors\"", selectors);
-        Assert.DoesNotContain("\"type\"", selectors);
+        var failovers = Assert.Single(requests, request => request.Path == "/runtime/outbounds/failover" &&
+                                                           request.Method == "PUT").Body;
+        Assert.Contains("\"failovers\"", failovers);
+        Assert.Contains(requests, request => request.Method == "DELETE" &&
+                                             request.Path == "/runtime/outbounds/failover/router-default");
         var route = Assert.Single(requests, request => request.Path == "/runtime/route").Body;
         Assert.Contains($"\"rule_set\":[\"{runtimeTag}\"]", route);
         Assert.Contains("\"final\":\"router-block\"", route);
@@ -183,6 +190,16 @@ public class SingBoxRuntimeClientTests : IDisposable {
         Assert.Equal("hysteria2", json.RootElement.GetProperty("type").GetString());
         Assert.Equal("router-exit-external", json.RootElement.GetProperty("tag").GetString());
         Assert.Equal("proxy.test", json.RootElement.GetProperty("server").GetString());
+    }
+
+    [Fact]
+    public async Task GetFailovers_ParsesRuntimeSnapshotAndUsesPinnedRoutes() {
+        using var client = new SingBoxRuntimeClient($"http://127.0.0.1:{Port}", _secret,
+            NullLogger<SingBoxRuntimeClient>.Instance);
+        var failovers = await client.GetFailoversAsync();
+        Assert.Empty(failovers);
+        Assert.Contains(requests, request => request.Method == "GET" &&
+                                             request.Path == "/runtime/outbounds/failover");
     }
 
     [Theory]
