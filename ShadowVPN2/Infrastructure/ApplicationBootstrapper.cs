@@ -3,6 +3,7 @@ using Microsoft.Extensions.Options;
 using Raven.Client.Documents;
 using ShadowVPN2.Contracts.Networking;
 using ShadowVPN2.Data;
+using ShadowVPN2.Data.Cluster;
 using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure.Authentication;
@@ -45,6 +46,7 @@ public sealed class ApplicationBootstrapper(
             await FirstLaunchExperienceHelpers.InitializeFirstNode();
 
         localConfigurationOptions.Value.CopyFrom(await LocalConfiguration.LoadAsync());
+        await PeerCertificateTrustService.RestoreRootStoreAsync();
         await meshService.InitializeFromDatabaseAsync(CancellationToken.None);
         await RunMigrationsAsync();
         if (testModeOptions.Value.IsEnabled && string.IsNullOrEmpty(joinToken)) {
