@@ -7,6 +7,7 @@ using ShadowVPN2.Data.SingBox;
 using ShadowVPN2.Entities;
 using ShadowVPN2.Infrastructure.Authentication;
 using ShadowVPN2.Infrastructure.Configurations;
+using ShadowVPN2.Infrastructure.RavenDb.Configurations;
 using ShadowVPN2.Infrastructure.RavenDb.Migrations;
 using TruePath.SystemIo;
 
@@ -45,14 +46,14 @@ public sealed class ApplicationBootstrapper(
             await FirstLaunchExperienceHelpers.InitializeFirstNode();
 
         localConfigurationOptions.Value.CopyFrom(await LocalConfiguration.LoadAsync());
+        await meshService.InitializeFromDatabaseAsync(CancellationToken.None);
         await RunMigrationsAsync();
         if (testModeOptions.Value.IsEnabled && string.IsNullOrEmpty(joinToken)) {
             await rolePermissionInitializer.SynchronizeAsync(
                 services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping);
             await InitializeTestNodeAsync(joinToken);
+            await meshService.InitializeFromDatabaseAsync(CancellationToken.None);
         }
-
-        await meshService.InitializeFromDatabaseAsync(CancellationToken.None);
         await services.GetRequiredService<SingBoxService>().InitializeModeAsync(CancellationToken.None);
     }
 
@@ -108,9 +109,7 @@ public sealed class ApplicationBootstrapper(
     private async Task RunMigrationsAsync() {
         var runner = services.GetRequiredService<RavenMigrationRunner>();
         var cancellationToken = services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
-        if (!await runner.HasPendingMigrationsAsync(cancellationToken))
-            return;
-
-        await runner.RunAsync(cancellationToken);
+        var options = services.GetRequiredService<IOptions<RavenDbOptions>>().Value;
+        await runner.RunAsync(options.ApplyRouterPolicyMigration ? int.MaxValue : 5, cancellationToken);
     }
 }

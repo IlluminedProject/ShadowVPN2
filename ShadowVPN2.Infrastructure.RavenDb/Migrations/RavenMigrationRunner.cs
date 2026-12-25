@@ -11,27 +11,22 @@ public sealed class RavenMigrationRunner(
     ILogger<RavenMigrationRunner> logger) {
     private const string StateDocumentId = "ShadowVPN2/Migrations/State";
 
-    public async Task<bool> HasPendingMigrationsAsync(CancellationToken cancellationToken = default) {
-        var orderedMigrations = migrations
-            .OrderBy(migration => migration.Version)
-            .ToArray();
-        ValidateMigrations(orderedMigrations);
-        if (orderedMigrations.Length == 0)
-            return false;
-
+    private async Task<bool> HasPendingMigrationsAsync(IRavenMigration[] orderedMigrations, int maximumVersion,
+        CancellationToken cancellationToken) {
         using var session = documentStore.OpenAsyncSession();
         var state = await session.LoadAsync<RavenMigrationState>(StateDocumentId, cancellationToken)
                     ?? new RavenMigrationState();
-        return GetPendingMigrations(orderedMigrations, state).Count != 0;
+        return GetPendingMigrations(orderedMigrations, state, maximumVersion).Count != 0;
     }
 
-    public async Task RunAsync(CancellationToken cancellationToken = default) {
+    public async Task RunAsync(int maximumVersion, CancellationToken cancellationToken = default) {
         var orderedMigrations = migrations
             .OrderBy(migration => migration.Version)
             .ToArray();
         ValidateMigrations(orderedMigrations);
 
-        if (orderedMigrations.Length == 0 || !await HasPendingMigrationsAsync(cancellationToken))
+        if (orderedMigrations.Length == 0 ||
+            !await HasPendingMigrationsAsync(orderedMigrations, maximumVersion, cancellationToken))
             return;
 
         await using var lease = await migrationLock.AcquireAsync(cancellationToken);
@@ -45,7 +40,7 @@ public sealed class RavenMigrationRunner(
         var state = await session.LoadAsync<RavenMigrationState>(StateDocumentId, linkedCancellation.Token);
         var isNewState = state is null;
         state ??= new RavenMigrationState();
-        var pendingMigrations = GetPendingMigrations(orderedMigrations, state);
+        var pendingMigrations = GetPendingMigrations(orderedMigrations, state, maximumVersion);
         if (pendingMigrations.Count == 0) {
             logger.LogInformation("RavenDB migrations are up to date at version {Version}", state.Version);
             return;
@@ -85,7 +80,7 @@ public sealed class RavenMigrationRunner(
     }
 
     private static IReadOnlyList<IRavenMigration> GetPendingMigrations(
-        IReadOnlyList<IRavenMigration> orderedMigrations, RavenMigrationState state) {
+        IReadOnlyList<IRavenMigration> orderedMigrations, RavenMigrationState state, int maximumVersion) {
         if (state.Version > orderedMigrations[^1].Version) {
             throw new InvalidOperationException(
                 $"The RavenDB schema is at version {state.Version}, newer than this application supports");
@@ -103,7 +98,7 @@ public sealed class RavenMigrationRunner(
         }
 
         return orderedMigrations
-            .Where(migration => !appliedVersions.Contains(migration.Version))
+            .Where(migration => migration.Version <= maximumVersion && !appliedVersions.Contains(migration.Version))
             .ToArray();
     }
 

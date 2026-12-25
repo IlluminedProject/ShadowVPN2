@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Newtonsoft.Json.Linq;
 using Raven.Client.Documents.Session;
 using ShadowVPN2.Entities;
@@ -78,20 +80,63 @@ public sealed class RouterPolicyMigration : IRavenMigration {
             }
         }
 
+        var legacyPolicies = policies.OfType<JObject>()
+            .Where(policy => Guid.TryParse((string?)policy["Id"], out _))
+            .ToDictionary(policy => Guid.Parse((string)policy["Id"]!));
+
         var routes = router.SelectTokens("Rules[*].Route")
             .Concat(router.SelectTokens("NodeDefaultRoutes[*].Route"))
             .Concat(router["DefaultRoute"] is { } defaultRoute ? [defaultRoute] : []);
         foreach (var route in routes.OfType<JObject>()) {
             var kind = (string?)route["Kind"];
             var targetId = (string?)route["TargetId"];
+            var failureAction = (string?)route["FailureAction"];
+            var backupTiers = failureAction == "BackupGroup" &&
+                              Guid.TryParse((string?)route["BackupGroupId"], out var backupId) &&
+                              !(kind == "Group" && Guid.TryParse(targetId, out var primaryId) && primaryId == backupId)
+                ? legacyPolicies.GetValueOrDefault(backupId)?["Tiers"] as JArray
+                : null;
+            var keepFallback = failureAction == "Local" || backupTiers is { Count: > 0 };
+            JObject? customPolicy = null;
             if (kind == "Exit" && Guid.TryParse(targetId, out var exitId)) {
-                route["Kind"] = "Selector";
-                route["TargetSelector"] = nodeExitIds.TryGetValue(targetId!, out var nodeId)
+                var selector = nodeExitIds.TryGetValue(targetId!, out var nodeId)
                     ? $"node:{Guid.Parse(nodeId):D}"
                     : $"exit:{exitId:D}";
-                route.Remove("TargetId");
+                if (keepFallback) {
+                    customPolicy = new JObject {
+                        ["Tiers"] = new JArray(new JObject {
+                            ["Include"] = new JArray(selector), ["Mode"] = "Order", ["MeshStrategy"] = "LocalFirst"
+                        })
+                    };
+                }
+                else {
+                    route["Kind"] = "Selector";
+                    route["TargetSelector"] = selector;
+                    route.Remove("TargetId");
+                }
             }
-            else if (kind == "Group") route["Kind"] = "Policy";
+            else if (kind == "Group") {
+                route["Kind"] = "Policy";
+                if (keepFallback && Guid.TryParse(targetId, out var groupId) &&
+                    legacyPolicies.TryGetValue(groupId, out var group))
+                    customPolicy = (JObject)group.DeepClone();
+            }
+
+            if (customPolicy is not null) {
+                var id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes($"router-policy-v6:{route.Path}"))
+                    .AsSpan(0, 16));
+                customPolicy["Id"] = id.ToString("D");
+                customPolicy["Name"] = $"{(string?)customPolicy["Name"] ?? "Migrated exit"} (fallback)";
+                customPolicy["Fallback"] = failureAction == "Local" ? "Local" : "Block";
+                if (backupTiers is not null && customPolicy["Tiers"] is JArray tiers) {
+                    foreach (var tier in backupTiers)
+                        tiers.Add(tier.DeepClone());
+                }
+
+                policies.Add(customPolicy);
+                route["Kind"] = "Policy";
+                route["TargetId"] = id.ToString("D");
+            }
 
             route.Remove("FailureAction");
             route.Remove("BackupGroupId");

@@ -17,6 +17,7 @@ public class EntityGlobalConfiguration : IEntityId {
     public AcmeSettings AcmeSettings { get; set; } = new();
     public PublicSiteSettings PublicSite { get; set; } = new();
     public string PanelPath { get; set; } = "/panel";
+    [Newtonsoft.Json.JsonConverter(typeof(Data.Routing.RouterTransitionJsonConverter))]
     public RouterConfiguration Router { get; set; } = new();
     public EntityRouterConfiguration RouterSecrets { get; set; } = new();
     public string Id { get; init; } = ConfigurationDocumentId;

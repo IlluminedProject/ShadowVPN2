@@ -42,6 +42,10 @@ public sealed class RouterSettingsService(
         await globalConfigurationService.UpdateAsync(ApplyConfiguration, cancellationToken);
 
         void ApplyConfiguration(EntityGlobalConfiguration configuration) {
+            if (configuration.Router.LegacyStorage is not null)
+                throw new AppException(StatusCodes.Status409Conflict,
+                    "Router settings cannot be changed until the router policy migration is complete.");
+
             if (request.Router.Enabled) {
                 configuration.RouterSecrets.RelayUsername =
                     string.IsNullOrWhiteSpace(configuration.RouterSecrets.RelayUsername)

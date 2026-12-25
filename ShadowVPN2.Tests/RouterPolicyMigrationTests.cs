@@ -1,7 +1,10 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
-using Raven.Client.Documents.Session;
 using ShadowVPN2.Data.Migrations;
+using ShadowVPN2.Contracts.Routing;
 using ShadowVPN2.Entities;
+using ShadowVPN2.Infrastructure.RavenDb.Migrations;
 using Xunit;
 
 namespace ShadowVPN2.Tests;
@@ -52,6 +55,40 @@ public sealed class RouterPolicyMigrationTests(RavenServerFixture server) : ICla
         Assert.Equal("Policy", (string?)router["DefaultRoute"]!["Kind"]);
     }
 
+    [Fact]
+    public void Transition_reads_legacy_routes_without_changing_their_stored_representation() {
+        var exitId = Guid.NewGuid();
+        var backupGroupId = Guid.NewGuid();
+        var document = JObject.Parse($$"""
+            { "Router": {
+                "Exits": [], "Groups": [{ "Id": "{{backupGroupId:D}}", "ExitIds": ["{{exitId:D}}"] }],
+                "DefaultRoute": { "Kind": "Exit", "TargetId": "{{exitId:D}}", "FailureAction": "Local" },
+                "Rules": [{ "Route": { "Kind": "Exit", "TargetId": "{{exitId:D}}", "FailureAction": "BackupGroup", "BackupGroupId": "{{backupGroupId:D}}" } }]
+            } }
+            """);
+        var entity = document.ToObject<EntityGlobalConfiguration>()!;
+        Assert.Equal(RouterRouteKind.Policy, entity.Router.DefaultRoute.Kind);
+        var defaultPolicy = Assert.Single(entity.Router.Policies, policy => policy.Id == entity.Router.DefaultRoute.TargetId);
+        Assert.Equal(RouterPolicyFallback.Local, defaultPolicy.Fallback);
+        var backupRoute = Assert.Single(entity.Router.Rules).Route;
+        var backupPolicy = Assert.Single(entity.Router.Policies, policy => policy.Id == backupRoute.TargetId);
+        Assert.Equal(2, backupPolicy.Tiers.Count);
+        Assert.Equal($"exit:{exitId:D}", Assert.Single(backupPolicy.Tiers[1].Include));
+
+        entity.PanelPath = "/changed";
+        var saved = JObject.Parse(JsonConvert.SerializeObject(entity));
+        Assert.Equal("/changed", (string?)saved["PanelPath"]);
+        Assert.True(JToken.DeepEquals(document["Router"], saved["Router"]));
+
+        RouterPolicyMigration.Transform(document);
+        var contracted = document.ToObject<EntityGlobalConfiguration>()!;
+        Assert.Equal(entity.Router.DefaultRoute.TargetId, contracted.Router.DefaultRoute.TargetId);
+        var contractedStorage = JObject.Parse(JsonConvert.SerializeObject(contracted));
+        Assert.Null(contractedStorage["Router"]!["Groups"]);
+        Assert.Equal(RouterRouteKind.Policy,
+            contractedStorage.ToObject<EntityGlobalConfiguration>()!.Router.DefaultRoute.Kind);
+    }
+
     [RavenServerFact]
     public async Task Migrated_document_loads_as_current_entity_before_application_startup() {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -69,11 +106,18 @@ public sealed class RouterPolicyMigrationTests(RavenServerFixture server) : ICla
             await session.SaveChangesAsync(timeout.Token);
         }
 
-        using (var session =
-               store.OpenAsyncSession(new SessionOptions { TransactionMode = TransactionMode.ClusterWide })) {
-            await new RouterPolicyMigration().ApplyAsync(session, timeout.Token);
-            await session.SaveChangesAsync(timeout.Token);
+        var runner = new RavenMigrationRunner(store, [new RouterPolicyMigration()],
+            new RavenMigrationLock(store, NullLogger<RavenMigrationLock>.Instance),
+            NullLogger<RavenMigrationRunner>.Instance);
+        await runner.RunAsync(5, timeout.Token);
+        using (var transition = store.OpenAsyncSession()) {
+            var stored = await transition.LoadAsync<JObject>(EntityGlobalConfiguration.ConfigurationDocumentId,
+                timeout.Token);
+            Assert.NotNull(stored["Router"]!["Groups"]);
         }
+
+        await runner.RunAsync(int.MaxValue, timeout.Token);
+        await runner.RunAsync(5, timeout.Token);
 
         using var verify = store.OpenAsyncSession();
         var entity = await verify.LoadAsync<EntityGlobalConfiguration>(
